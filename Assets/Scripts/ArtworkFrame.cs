@@ -212,6 +212,9 @@ public class ArtworkFrame : MonoBehaviour
 
     static readonly Dictionary<FrameStyle, Material> s_MoldingMaterials = new Dictionary<FrameStyle, Material>();
     static Material s_MatMaterial;
+    static Material s_ShadowMaterial;
+    static Texture2D s_ShadowTexture;
+    static Mesh s_QuadMesh;
 
     [SerializeField] FrameStyle m_Style = FrameStyle.Walnut;
     bool m_Applied;
@@ -220,8 +223,13 @@ public class ArtworkFrame : MonoBehaviour
     GameObject m_LegacyFrame;
     GameObject m_FrameObject;
     GameObject m_MatObject;
+    GameObject m_ShadowObject;
     Mesh m_FrameMesh;
     Mesh m_MatMesh;
+
+    float m_BaseCanvasScaleZ = -1f;
+    float m_BaseCanvasPosZ = 0f;
+    float m_LastParentScaleZ = -1f;
 
     public FrameStyle Style => m_Style;
 
@@ -249,13 +257,89 @@ public class ArtworkFrame : MonoBehaviour
         return artwork != null && artwork.transform.Find(k_CanvasName) != null;
     }
 
+    /// <summary>
+    /// Returns the outer half-width and half-height of an artwork in world meters (including
+    /// any mat board and frame molding), projected onto the wall's (uAxis, vAxis) frame.
+    /// </summary>
+    public static void GetOuterWorldHalfExtents(GameObject artwork, Vector3 uAxis, Vector3 vAxis, out float halfW, out float halfH)
+    {
+        halfW = 0.15f;
+        halfH = 0.21f;
+        if (artwork == null) return;
+
+        ArtworkProperties props = artwork.GetComponent<ArtworkProperties>();
+        Vector2 baseDims = props != null ? props.baseDimensionsMeters : new Vector2(0.297f, 0.420f);
+        float border = 0f;
+
+        if (CanFrame(artwork))
+        {
+            ArtworkFrame frame = artwork.GetComponent<ArtworkFrame>();
+            FrameStyle style = frame != null ? frame.Style : DefaultStyle;
+            if (style != FrameStyle.None)
+            {
+                FrameStyleInfo info = FrameCatalog.Get(style);
+                border = info.matWidth + info.moldingWidth;
+            }
+        }
+
+        float localHalfW = (baseDims.x * 0.5f + border) * Mathf.Abs(artwork.transform.localScale.x);
+        float localHalfH = (baseDims.y * 0.5f + border) * Mathf.Abs(artwork.transform.localScale.y);
+
+        Vector3 right = artwork.transform.right;
+        Vector3 up = artwork.transform.up;
+        halfW = Mathf.Abs(Vector3.Dot(right, uAxis)) * localHalfW + Mathf.Abs(Vector3.Dot(up, uAxis)) * localHalfH;
+        halfH = Mathf.Abs(Vector3.Dot(right, vAxis)) * localHalfW + Mathf.Abs(Vector3.Dot(up, vAxis)) * localHalfH;
+    }
+
     void Resolve()
     {
         if (m_Canvas == null) m_Canvas = transform.Find(k_CanvasName);
+        if (m_Canvas != null && m_BaseCanvasScaleZ < 0f)
+        {
+            m_BaseCanvasScaleZ = m_Canvas.localScale.z;
+            m_BaseCanvasPosZ = m_Canvas.localPosition.z;
+        }
         if (m_LegacyFrame == null)
         {
             Transform legacy = transform.Find(k_LegacyFrameName);
             if (legacy != null) m_LegacyFrame = legacy.gameObject;
+        }
+    }
+
+    void LateUpdate()
+    {
+        if (!Mathf.Approximately(transform.localScale.z, m_LastParentScaleZ))
+        {
+            SyncDepthScale();
+        }
+    }
+
+    /// <summary>
+    /// Keeps the frame, mat, and canvas depth (Z thickness off the wall) constant in world meters
+    /// even when the artwork is resized in X/Y.
+    /// </summary>
+    public void SyncDepthScale()
+    {
+        float parentZ = Mathf.Max(0.05f, Mathf.Abs(transform.localScale.z));
+        m_LastParentScaleZ = transform.localScale.z;
+        float invZ = 1f / parentZ;
+
+        if (m_FrameObject != null) m_FrameObject.transform.localScale = new Vector3(1f, 1f, invZ);
+        if (m_MatObject != null) m_MatObject.transform.localScale = new Vector3(1f, 1f, invZ);
+        if (m_ShadowObject != null) m_ShadowObject.transform.localPosition = new Vector3(
+            m_ShadowObject.transform.localPosition.x,
+            m_ShadowObject.transform.localPosition.y,
+            0.0003f * invZ);
+
+        if (m_Canvas != null && m_BaseCanvasScaleZ > 0f)
+        {
+            Vector3 cs = m_Canvas.localScale;
+            cs.z = m_BaseCanvasScaleZ * invZ;
+            m_Canvas.localScale = cs;
+
+            Vector3 cp = m_Canvas.localPosition;
+            cp.z = m_BaseCanvasPosZ * invZ;
+            m_Canvas.localPosition = cp;
         }
     }
 
@@ -375,7 +459,83 @@ public class ArtworkFrame : MonoBehaviour
             box.center = new Vector3(center.x, center.y, frontZ * 0.5f);
         }
 
+        UpdateWallShadow(center, outerHalfW, outerHalfH, hasFrame);
+        SyncDepthScale();
+
         if (outlined) interactable.SetSelfEmission(true);
+    }
+
+    void UpdateWallShadow(Vector2 center, float outerHalfW, float outerHalfH, bool hasFrame)
+    {
+        if (m_ShadowObject == null)
+        {
+            m_ShadowObject = new GameObject("WallShadow");
+            m_ShadowObject.layer = gameObject.layer;
+            m_ShadowObject.transform.SetParent(transform, false);
+            var mf = m_ShadowObject.AddComponent<MeshFilter>();
+            mf.sharedMesh = GetQuadMesh();
+            var mr = m_ShadowObject.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = GetShadowMaterial();
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+        }
+
+        float pad = hasFrame ? 0.032f : 0.018f;
+        m_ShadowObject.transform.localPosition = new Vector3(center.x, center.y - 0.006f, 0.0003f);
+        m_ShadowObject.transform.localRotation = Quaternion.identity;
+        m_ShadowObject.transform.localScale = new Vector3((outerHalfW + pad) * 2f, (outerHalfH + pad) * 2f, 1f);
+        m_ShadowObject.SetActive(true);
+    }
+
+    static Mesh GetQuadMesh()
+    {
+        if (s_QuadMesh != null) return s_QuadMesh;
+        var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        s_QuadMesh = go.GetComponent<MeshFilter>().sharedMesh;
+        Destroy(go);
+        return s_QuadMesh;
+    }
+
+    static Material GetShadowMaterial()
+    {
+        if (s_ShadowMaterial != null) return s_ShadowMaterial;
+
+        if (s_ShadowTexture == null)
+        {
+            const int size = 64;
+            s_ShadowTexture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "WallArtShadow (generated)",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float ny = Mathf.Abs((y + 0.5f) / size * 2f - 1f);
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = Mathf.Abs((x + 0.5f) / size * 2f - 1f);
+                    float edge = Mathf.Max(0f, 1f - Mathf.Max(nx, ny));
+                    float corner = Mathf.Sqrt(Mathf.Max(0f, nx - 0.72f) * Mathf.Max(0f, nx - 0.72f) +
+                                              Mathf.Max(0f, ny - 0.72f) * Mathf.Max(0f, ny - 0.72f));
+                    float falloff = Mathf.Clamp01(edge / 0.28f) * Mathf.Clamp01(1f - corner / 0.28f);
+                    byte alpha = (byte)Mathf.RoundToInt(falloff * falloff * 110f);
+                    pixels[y * size + x] = new Color32(0, 0, 0, alpha);
+                }
+            }
+            s_ShadowTexture.SetPixels32(pixels);
+            s_ShadowTexture.Apply(false, true);
+        }
+
+        Shader shader = Shader.Find("Sprites/Default");
+        if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
+        s_ShadowMaterial = new Material(shader) { name = "Frame_WallShadow" };
+        if (s_ShadowMaterial.HasProperty("_MainTex")) s_ShadowMaterial.SetTexture("_MainTex", s_ShadowTexture);
+        if (s_ShadowMaterial.HasProperty("_BaseMap")) s_ShadowMaterial.SetTexture("_BaseMap", s_ShadowTexture);
+        if (s_ShadowMaterial.HasProperty("_Color")) s_ShadowMaterial.SetColor("_Color", Color.white);
+        if (s_ShadowMaterial.HasProperty("_BaseColor")) s_ShadowMaterial.SetColor("_BaseColor", Color.white);
+        return s_ShadowMaterial;
     }
 
     static bool IsOutlined(ARInteractable interactable)

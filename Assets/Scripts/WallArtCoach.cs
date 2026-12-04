@@ -24,6 +24,7 @@ public class WallArtCoach : MonoBehaviour
     WallArtUIController m_Controller;
 
     string m_Message = "";
+    string m_DragReadout;
     string m_Toast;
     float m_ToastUntil;
     bool m_ToastIsWarning;
@@ -102,6 +103,14 @@ public class WallArtCoach : MonoBehaviour
         Instance.m_NextEvaluate = 0f;
     }
 
+    /// <summary>Updates a live measurement readout while dragging an artwork.</summary>
+    public static void SetDragReadout(string text)
+    {
+        if (Instance == null) return;
+        Instance.m_DragReadout = text;
+        Instance.m_NextEvaluate = 0f;
+    }
+
     /// <summary>Called when a picture has been hung on the wall.</summary>
     public void NotifyPlaced()
     {
@@ -133,6 +142,7 @@ public class WallArtCoach : MonoBehaviour
     string CurrentText()
     {
         if (m_Toast != null && Time.unscaledTime < m_ToastUntil) return m_Toast;
+        if (!string.IsNullOrEmpty(m_DragReadout)) return m_DragReadout;
         return m_Message;
     }
 
@@ -164,6 +174,14 @@ public class WallArtCoach : MonoBehaviour
 
         bool sessionStarting = ARSession.state != ARSessionState.SessionTracking && ARSession.state != ARSessionState.None
             && !Application.isEditor;
+
+        bool scanning = RoomScanManager.Instance != null && RoomScanManager.Instance.IsScanning;
+        if (scanning)
+        {
+            m_Message = "";
+            if (m_Group.alpha <= 0.01f) ApplyText();
+            return;
+        }
 
         string message;
         if (armed && touching)
@@ -202,13 +220,15 @@ public class WallArtCoach : MonoBehaviour
         bool placing = interactor != null &&
             (interactor.currentChosenPrefab != null || interactor.isDragging || interactor.isPreviewActive);
         bool drawerOpen = m_Controller != null && m_Controller.CurrentActivePanel == WallArtUIController.ActiveDrawerPanel.Art;
-        bool show = placing || (drawerOpen && (interactor == null || interactor.currentSelectedObject == null));
+        bool scanning = RoomScanManager.Instance != null && RoomScanManager.Instance.IsScanning;
+        bool show = scanning || placing || (drawerOpen && (interactor == null || interactor.currentSelectedObject == null));
 
         // All planes share one runtime copy of the plane material so a single colour change fades them all
         if (Time.frameCount % 15 == 0 || m_PlaneMaterial == null)
         {
             foreach (ARPlane plane in manager.trackables)
             {
+                if (!WallDetection.IsWall(plane)) continue;
                 MeshRenderer renderer = plane.GetComponent<MeshRenderer>();
                 if (renderer == null) continue;
                 Material[] materials = renderer.sharedMaterials;

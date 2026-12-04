@@ -90,6 +90,7 @@ public class UserArtworkLibrary : MonoBehaviour
         }
 
         BuildAddTile(content);
+        BuildExtraSamplePoster();
         m_Drawer.RegisterAllButtons();
         m_Ready = true;
 
@@ -338,6 +339,121 @@ public class UserArtworkLibrary : MonoBehaviour
 
         var label = WallArtUI.CreateLabel("Label", button.transform, "Add photo", 34f, WallArtUI.Text);
         WallArtUI.Place(label.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, -66f), new Vector2(280f, 50f));
+    }
+
+    void BuildExtraSamplePoster()
+    {
+        if (m_TileSource == null || m_Drawer == null) return;
+
+        // Generate a crisp minimalist A4 sample artwork ("Nordic Sun")
+        const int tw = 384, th = 543; // A-series ratio (1 : 1.414)
+        var tex = new Texture2D(tw, th, TextureFormat.RGBA32, true)
+        {
+            name = "Sample_NordicSun",
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Trilinear,
+            anisoLevel = 4
+        };
+
+        Color bg = new Color(0.95f, 0.92f, 0.87f, 1f);
+        Color sun = new Color(0.84f, 0.42f, 0.27f, 1f);
+        Color hillBack = new Color(0.24f, 0.34f, 0.40f, 1f);
+        Color hillFront = new Color(0.14f, 0.20f, 0.25f, 1f);
+
+        var pixels = new Color32[tw * th];
+        Vector2 sunCenter = new Vector2(0.5f, 0.62f);
+        float sunRadius = 0.20f;
+
+        for (int y = 0; y < th; y++)
+        {
+            float ny = (float)y / th;
+            for (int x = 0; x < tw; x++)
+            {
+                float nx = (float)x / tw;
+                Color c = bg;
+
+                float dx = nx - sunCenter.x;
+                float dy = (ny - sunCenter.y) * ((float)th / tw);
+                if (dx * dx + dy * dy <= sunRadius * sunRadius)
+                    c = sun;
+
+                float backRidge = 0.36f + 0.08f * Mathf.Sin(nx * Mathf.PI * 1.4f + 0.4f);
+                if (ny < backRidge) c = hillBack;
+
+                float frontRidge = 0.23f + 0.06f * Mathf.Cos(nx * Mathf.PI * 1.8f - 0.5f);
+                if (ny < frontRidge) c = hillFront;
+
+                pixels[y * tw + x] = c;
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(true, true);
+
+        Sprite sprite = Sprite.Create(tex, new Rect(0, 0, tw, th), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+        Material mat = ArtMaterials.CreateLit(Color.white, tex, 0f, 0.15f);
+        mat.name = "Sample_NordicSun_Mat";
+
+        const float a3W = 0.297f, a3H = 0.420f;
+        var root = new GameObject("Sample_NordicSun");
+        root.transform.SetParent(m_Templates, false);
+        root.transform.localScale = new Vector3(ArtworkSizeManager.SCALE_A4, ArtworkSizeManager.SCALE_A4, 1f);
+        root.tag = "ARObject";
+
+        ARInteractable interactable = root.AddComponent<ARInteractable>();
+        interactable.AnchorPointOfObject = Vector3.zero;
+        interactable.NormalDirectionOfObject = Vector3.forward;
+        interactable.objectName = "Nordic Sun";
+
+        ArtworkProperties properties = root.AddComponent<ArtworkProperties>();
+        properties.currentPreset = ArtworkSizePreset.A4;
+        properties.baseDimensionsMeters = new Vector2(a3W, a3H);
+        properties.artworkTitle = "Nordic Sun";
+        properties.artist = "Sample";
+
+        BoxCollider box = root.AddComponent<BoxCollider>();
+        box.size = new Vector3(a3W, a3H, k_CanvasOffset + k_CanvasThickness * 0.5f);
+        box.center = new Vector3(0f, 0f, box.size.z * 0.5f);
+
+        GameObject canvas;
+        if (m_CubeMesh != null)
+        {
+            canvas = new GameObject("ArtworkCanvas");
+            canvas.AddComponent<MeshFilter>().sharedMesh = m_CubeMesh;
+            canvas.AddComponent<MeshRenderer>();
+        }
+        else
+        {
+            canvas = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            canvas.name = "ArtworkCanvas";
+            Collider primitiveCollider = canvas.GetComponent<Collider>();
+            if (primitiveCollider != null) DestroyImmediate(primitiveCollider);
+        }
+        canvas.tag = "ARObject";
+        canvas.transform.SetParent(root.transform, false);
+        canvas.transform.localPosition = new Vector3(0f, 0f, k_CanvasOffset);
+        canvas.transform.localScale = new Vector3(a3W, a3H, k_CanvasThickness);
+        canvas.GetComponent<MeshRenderer>().sharedMaterial = mat;
+
+        Transform content = m_Drawer.buttonsContent.transform;
+        GameObject tile = Instantiate(m_TileSource, content);
+        tile.name = "Button_Sample_NordicSun";
+
+        Image image = tile.GetComponent<Image>();
+        if (image != null)
+        {
+            image.sprite = sprite;
+            image.preserveAspect = true;
+            image.color = Color.white;
+        }
+        Transform labelTransform = tile.transform.Find("ArtworkLabel");
+        if (labelTransform != null) labelTransform.gameObject.SetActive(false);
+
+        UISelectionButton button = tile.GetComponent<UISelectionButton>();
+        if (button != null)
+        {
+            button.targetPrefab = root;
+            button.objectListController = m_Drawer;
+        }
     }
 
     GameObject BuildTile(Entry entry)

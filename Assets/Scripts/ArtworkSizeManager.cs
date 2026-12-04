@@ -189,8 +189,13 @@ public class ArtworkSizeManager : MonoBehaviour
         Vector3 anchorPoint = interactable.currentAnchorPointInWorld;
 
         Vector3 offsetFromAnchor = arObject.transform.position - anchorPoint;
-        arObject.transform.localScale = Vector3.one * targetScale;
+        SetArtworkScale(arObject, targetScale);
         arObject.transform.position = anchorPoint + offsetFromAnchor * scaleRatio;
+
+        if (WallLayoutManager.Instance != null && !WallLayoutManager.Instance.ResolveResizeCollisions(interactable, currentScale, anchorPoint))
+        {
+            return;
+        }
 
         ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
         if (props != null)
@@ -221,8 +226,13 @@ public class ArtworkSizeManager : MonoBehaviour
         Vector3 anchorPoint = interactable.currentAnchorPointInWorld;
 
         Vector3 offsetFromAnchor = arObject.transform.position - anchorPoint;
-        arObject.transform.localScale = Vector3.one * targetScale;
+        SetArtworkScale(arObject, targetScale);
         arObject.transform.position = anchorPoint + offsetFromAnchor * scaleRatio;
+
+        if (WallLayoutManager.Instance != null && !WallLayoutManager.Instance.ResolveResizeCollisions(interactable, currentScale, anchorPoint))
+        {
+            return;
+        }
 
         ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
         if (props != null)
@@ -408,7 +418,7 @@ public class ArtworkSizeManager : MonoBehaviour
             float currentTarget = Mathf.Lerp(startScale, targetScale, t);
             float scaleRatio = currentTarget / startScale;
 
-            arObject.transform.localScale = Vector3.one * currentTarget;
+            SetArtworkScale(arObject, currentTarget);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
 
             yield return null;
@@ -417,7 +427,7 @@ public class ArtworkSizeManager : MonoBehaviour
         if (arObject != null)
         {
             float scaleRatio = targetScale / startScale;
-            arObject.transform.localScale = Vector3.one * targetScale;
+            SetArtworkScale(arObject, targetScale);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
 
             ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
@@ -453,7 +463,7 @@ public class ArtworkSizeManager : MonoBehaviour
             float currentTarget = Mathf.Lerp(startScale, targetScale, t);
             float scaleRatio = currentTarget / startScale;
 
-            arObject.transform.localScale = Vector3.one * currentTarget;
+            SetArtworkScale(arObject, currentTarget);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
 
             yield return null;
@@ -462,7 +472,7 @@ public class ArtworkSizeManager : MonoBehaviour
         if (arObject != null)
         {
             float scaleRatio = targetScale / startScale;
-            arObject.transform.localScale = Vector3.one * targetScale;
+            SetArtworkScale(arObject, targetScale);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
 
             ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
@@ -506,5 +516,17 @@ public class ArtworkSizeManager : MonoBehaviour
             return GetNearestGeneralPreset(x);
         }
         return GeneralSizePreset.Medium;
+    }
+
+    public static void SetArtworkScale(GameObject arObject, float scaleXY)
+    {
+        if (arObject == null) return;
+        bool flatFramed = ArtworkFrame.CanFrame(arObject);
+        arObject.transform.localScale = flatFramed
+            ? new Vector3(scaleXY, scaleXY, 1f)
+            : Vector3.one * scaleXY;
+
+        ArtworkFrame frame = arObject.GetComponent<ArtworkFrame>();
+        if (frame != null) frame.SyncDepthScale();
     }
 }

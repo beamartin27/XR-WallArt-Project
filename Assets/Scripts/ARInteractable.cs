@@ -23,6 +23,7 @@ public class ARInteractable : MonoBehaviour
         string outlineMatName = ScreenRayInteractor.Instance.outlineMaterial.name;
 
         foreach (var renderer in GetComponentsInChildren<Renderer>()) {
+            if (renderer.gameObject.name == "WallShadow") continue;
             Material[] currentMaterials = renderer.materials;
             List<Material> cleanedMaterials = new List<Material>();
 

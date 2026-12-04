@@ -64,6 +64,8 @@ public static class WallDetection
         PlaneClassifications.Floor | PlaneClassifications.Ceiling;
     const PlaneClassifications k_DefinitelyAWall =
         PlaneClassifications.WallFace | PlaneClassifications.InvisibleWallFace;
+    const float k_MinUnclassifiedWallHeight = 1.15f;
+    const float k_MinUnclassifiedWallArea = 0.65f;
 
     /// <summary>Largest dimension of the plane's mapped rectangle, in meters.</summary>
     static float LargestSide(ARPlane plane)
@@ -115,18 +117,46 @@ public static class WallDetection
 
     public static bool IsWall(ARPlane plane)
     {
-        return plane != null
-            && plane.gameObject.activeInHierarchy
-            && plane.alignment == PlaneAlignment.Vertical
-            && plane.subsumedBy == null
-            && plane.trackingState != TrackingState.None;
+        if (plane == null
+            || !plane.gameObject.activeInHierarchy
+            || plane.alignment != PlaneAlignment.Vertical
+            || plane.subsumedBy != null
+            || plane.trackingState == TrackingState.None)
+            return false;
+
+        // Explicitly reject ceilings, floors, and classified furniture/openings
+        if ((plane.classifications & k_NotAWall) != 0)
+            return false;
+
+        // If the device did not classify this plane as a wall, filter out small vertical
+        // surfaces such as sides of desks, cabinets, chairs, or props.
+        if ((plane.classifications & k_DefinitelyAWall) == 0)
+        {
+            Vector2 half = plane.extents;
+            float area = 4f * half.x * half.y;
+            float worldHeight = VerticalHeight(plane);
+            if (worldHeight < k_MinUnclassifiedWallHeight && area < k_MinUnclassifiedWallArea)
+                return false;
+        }
+
+        return true;
     }
 
-    /// <summary>Number of walls detected so far.</summary>
+    static float VerticalHeight(ARPlane plane)
+    {
+        Vector3 right = plane.transform.right * (plane.extents.x * 2f);
+        Vector3 forward = plane.transform.forward * (plane.extents.y * 2f);
+        return Mathf.Abs(right.y) + Mathf.Abs(forward.y);
+    }
+
+    /// <summary>Number of logical walls detected so far (coplanar patches merged).</summary>
     public static int WallCount
     {
         get
         {
+            if (WallBoundsManager.Instance != null)
+                return WallBoundsManager.Instance.LogicalWallCount;
+
             FindManagers();
             if (s_PlaneManager == null) return 0;
             int count = 0;
@@ -195,6 +225,8 @@ public static class WallDetection
             if (h.distance >= bestDistance) continue;
             ARPlane plane = h.collider.GetComponentInParent<ARPlane>();
             if (!IsWall(plane)) continue;
+            if (WallBoundsManager.Instance != null && !WallBoundsManager.Instance.IsWithinBounds(plane, h.point, 0.02f))
+                continue;
             best = plane;
             bestPoint = h.point;
             bestDistance = h.distance;
@@ -283,6 +315,19 @@ public static class WallDetection
             Vector3 point = ray.GetPoint(t);
             float outside = DistanceOutsideBounds(plane, point);
             if (outside > ExtensionLimit(plane)) continue;
+            if (WallBoundsManager.Instance != null && WallBoundsManager.Instance.TryGetBounds(plane, out WallBounds wb))
+            {
+                Vector3 delta = point - wb.origin;
+                float u = Vector3.Dot(delta, wb.uAxis);
+                float v = Vector3.Dot(delta, wb.vAxis);
+                // Never extend past a confirmed plane intersection (corner, floor, or ceiling),
+                // and do not overestimate vertically toward floor/roof.
+                if ((wb.clippedLeft && u < wb.minU - 0.01f) ||
+                    (wb.clippedRight && u > wb.maxU + 0.01f) ||
+                    v < wb.minV - 0.01f ||
+                    v > wb.maxV + 0.01f)
+                    continue;
+            }
 
             // Without depth we cannot know which candidate is really under the finger. Prefer the
             // one that needs the least stretching relative to its size (big planes are walls, small
@@ -311,6 +356,16 @@ public static class WallDetection
     /// <summary>Distance (meters, along the wall) from a point to the plane's mapped rectangle. 0 if inside.</summary>
     public static float DistanceOutsideBounds(ARPlane plane, Vector3 worldPoint)
     {
+        if (WallBoundsManager.Instance != null && WallBoundsManager.Instance.TryGetBounds(plane, out WallBounds wb))
+        {
+            Vector3 delta = worldPoint - wb.origin;
+            float u = Vector3.Dot(delta, wb.uAxis);
+            float v = Vector3.Dot(delta, wb.vAxis);
+            float du = u < wb.minU ? wb.minU - u : (u > wb.maxU ? u - wb.maxU : 0f);
+            float dv = v < wb.minV ? wb.minV - v : (v > wb.maxV ? v - wb.maxV : 0f);
+            return Mathf.Sqrt(du * du + dv * dv);
+        }
+
         Vector3 local = plane.transform.InverseTransformPoint(worldPoint);
         Vector2 center = plane.centerInPlaneSpace;
         Vector2 half = plane.extents;

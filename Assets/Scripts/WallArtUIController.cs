@@ -24,7 +24,8 @@ public class WallArtUIController : MonoBehaviour
         None,
         Art,
         Size,
-        Frame
+        Frame,
+        Layout
     }
 
     [Header("Primary Navigation Buttons")]
@@ -70,9 +71,13 @@ public class WallArtUIController : MonoBehaviour
     private const float k_BackdropLip = 34f;   // how far the drawer's backdrop rises above the list
     private Canvas canvas;
     private RectTransform toolbar;
+    private Button layoutNavButton;
     private GameObject framePanel;
     private TextMeshProUGUI frameCaption;
     private readonly List<KeyValuePair<FrameStyle, Button>> frameButtons = new List<KeyValuePair<FrameStyle, Button>>();
+    private GameObject layoutPanel;
+    private TextMeshProUGUI layoutCaption;
+    private readonly List<KeyValuePair<WallLayoutKind, Button>> layoutButtons = new List<KeyValuePair<WallLayoutKind, Button>>();
 
     private static ARInteractable Selected =>
         ScreenRayInteractor.Instance != null ? ScreenRayInteractor.Instance.currentSelectedObject : null;
@@ -217,7 +222,11 @@ public class WallArtUIController : MonoBehaviour
                 RestyleSizePanel();
             }
             BuildFramePanel();
+            BuildLayoutPanel();
+            WallBoundsManager.Ensure();
+            WallLayoutManager.Ensure();
             WallArtCoach.Create(canvas, this);
+            RoomScanManager.Create(canvas, this);
         }
         if (objectListDrawer != null)
         {
@@ -238,6 +247,10 @@ public class WallArtUIController : MonoBehaviour
         if (framePanel != null)
         {
             framePanel.SetActive(false);
+        }
+        if (layoutPanel != null)
+        {
+            layoutPanel.SetActive(false);
         }
 
         activePanel = ActiveDrawerPanel.None;
@@ -393,6 +406,14 @@ public class WallArtUIController : MonoBehaviour
         }
     }
 
+    public void SetToolbarVisible(bool visible)
+    {
+        if (toolbar != null)
+        {
+            toolbar.gameObject.SetActive(visible);
+        }
+    }
+
     private void UpdateContextualButtons(bool hasSelection)
     {
         // Size and Delete only make sense with a picture selected
@@ -431,6 +452,10 @@ public class WallArtUIController : MonoBehaviour
         if (framePanel != null)
         {
             framePanel.SetActive(false);
+        }
+        if (layoutPanel != null)
+        {
+            layoutPanel.SetActive(false);
         }
 
         if (objectListDrawer != null)
@@ -484,6 +509,10 @@ public class WallArtUIController : MonoBehaviour
         if (sizePresetsPanel != null)
         {
             sizePresetsPanel.SetActive(false);
+        }
+        if (layoutPanel != null)
+        {
+            layoutPanel.SetActive(false);
         }
         framePanel.SetActive(true);
         RefreshFramePanel();
@@ -574,6 +603,10 @@ public class WallArtUIController : MonoBehaviour
         {
             framePanel.SetActive(false);
         }
+        if (layoutPanel != null)
+        {
+            layoutPanel.SetActive(false);
+        }
 
         if (sizePresetsPanel != null)
         {
@@ -621,6 +654,7 @@ public class WallArtUIController : MonoBehaviour
                 if (activePanel != ActiveDrawerPanel.None) return;
                 if (sizePresetsPanel != null) sizePresetsPanel.SetActive(false);
                 if (framePanel != null) framePanel.SetActive(false);
+                if (layoutPanel != null) layoutPanel.SetActive(false);
             });
         }
         else
@@ -633,6 +667,102 @@ public class WallArtUIController : MonoBehaviour
             {
                 framePanel.SetActive(false);
             }
+            if (layoutPanel != null)
+            {
+                layoutPanel.SetActive(false);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Layouts
+
+    public void OnLayoutNavClicked()
+    {
+        if (Time.unscaledTime - lastNavClickTime < 0.25f) return;
+        lastNavClickTime = Time.unscaledTime;
+
+        if (activePanel == ActiveDrawerPanel.Layout && objectListDrawer != null && objectListDrawer.IsDrawerOpen)
+        {
+            CloseDrawer();
+        }
+        else
+        {
+            ShowLayoutPanel();
+        }
+    }
+
+    public void ShowLayoutPanel()
+    {
+        if (layoutPanel == null) return;
+        activePanel = ActiveDrawerPanel.Layout;
+
+        if (objectListDrawer != null && objectListDrawer.itemList != null)
+        {
+            objectListDrawer.itemList.gameObject.SetActive(false);
+        }
+        if (sizePresetsPanel != null)
+        {
+            sizePresetsPanel.SetActive(false);
+        }
+        if (framePanel != null)
+        {
+            framePanel.SetActive(false);
+        }
+        layoutPanel.SetActive(true);
+        RefreshLayoutPanel();
+
+        OpenDrawerForOptions();
+        RefreshNavHighlight();
+    }
+
+    public void OnLayoutPresetClicked(WallLayoutKind kind)
+    {
+        if (WallLayoutManager.Instance != null && WallLayoutManager.Instance.ApplyLayout(kind))
+        {
+            CloseDrawer();
+        }
+    }
+
+    private void RefreshLayoutPanel()
+    {
+        if (layoutPanel == null || WallLayoutManager.Instance == null) return;
+
+        List<EvaluatedLayout> evaluated = WallLayoutManager.Instance.EvaluateLayoutsForCurrentWall();
+        int existingCount = evaluated.Count > 0 ? evaluated[0].existingCountOnWall : 0;
+        int visibleCount = 0;
+
+        for (int i = 0; i < layoutButtons.Count; i++)
+        {
+            KeyValuePair<WallLayoutKind, Button> pair = layoutButtons[i];
+            bool fits = false;
+            for (int j = 0; j < evaluated.Count; j++)
+            {
+                if (evaluated[j].kind == pair.Key)
+                {
+                    fits = evaluated[j].fitsWall;
+                    break;
+                }
+            }
+            pair.Value.gameObject.SetActive(fits);
+            pair.Value.interactable = fits;
+            if (fits)
+            {
+                visibleCount++;
+                Image img = pair.Value.GetComponent<Image>();
+                if (img != null) img.color = WallArtUI.Control;
+            }
+        }
+
+        if (layoutCaption != null)
+        {
+            if (visibleCount == 0)
+                layoutCaption.text = "Posters are too large for this wall";
+            else if (existingCount > 1)
+                layoutCaption.text = $"Arrange your {existingCount} posters on this wall";
+            else if (existingCount == 1)
+                layoutCaption.text = "Layouts building off your placed poster";
+            else
+                layoutCaption.text = "Multi-poster layouts for this wall";
         }
     }
 
@@ -843,6 +973,7 @@ public class WallArtUIController : MonoBehaviour
         if (!responsiveLayout) return;
         SetNavActive(artworkNavButton, activePanel == ActiveDrawerPanel.Art);
         SetNavActive(frameNavButton, activePanel == ActiveDrawerPanel.Frame);
+        SetNavActive(layoutNavButton, activePanel == ActiveDrawerPanel.Layout);
         SetNavActive(sizeNavButton, activePanel == ActiveDrawerPanel.Size);
         SetNavActive(trashNavButton, false);
     }
@@ -906,6 +1037,11 @@ public class WallArtUIController : MonoBehaviour
 
         AdoptNavButton(artworkNavButton, "Art", WallArtUI.Text);
         AdoptNavButton(frameNavButton, "Frame", WallArtUI.Text);
+
+        layoutNavButton = WallArtUI.CreateButton("LayoutNavButton", toolbar, "Layouts", 34f, 32);
+        layoutNavButton.onClick.AddListener(OnLayoutNavClicked);
+        AdoptNavButton(layoutNavButton, "Layouts", WallArtUI.Text);
+
         AdoptNavButton(sizeNavButton, "Size", WallArtUI.Text);
         AdoptNavButton(trashNavButton, "Delete", WallArtUI.Danger);
     }
@@ -918,7 +1054,7 @@ public class WallArtUIController : MonoBehaviour
         rect.SetParent(toolbar, false);
         rect.localScale = Vector3.one;
         rect.localRotation = Quaternion.identity;
-        WallArtUI.SetPreferredSize(button.gameObject, 214f, 100f);
+        WallArtUI.SetPreferredSize(button.gameObject, 178f, 100f);
 
         Image image = button.GetComponent<Image>();
         if (image != null)
@@ -1157,5 +1293,102 @@ public class WallArtUIController : MonoBehaviour
         Image picture = WallArtUI.CreateImage("Picture", root, pictureColor, hasFrame ? 0 : 4);
         picture.raycastTarget = false;
         WallArtUI.Stretch(picture.rectTransform, inset, inset, inset, inset);
+    }
+
+    /// <summary>Builds the multi-poster layout preset picker shown in the drawer.</summary>
+    private void BuildLayoutPanel()
+    {
+        if (objectListDrawer == null || objectListDrawer.itemListController == null) return;
+
+        RectTransform panel = WallArtUI.CreateRect("LayoutPresetsPanel", objectListDrawer.itemListController);
+        WallArtUI.Place(panel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1040f, 340f));
+        layoutPanel = panel.gameObject;
+
+        layoutCaption = WallArtUI.CreateLabel("Caption", panel, "Multi-poster layouts", 28f, WallArtUI.TextDim);
+        WallArtUI.Place(layoutCaption.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -16f), new Vector2(960f, 40f));
+
+        RectTransform row = WallArtUI.CreateRect("Row", panel);
+        WallArtUI.Place(row, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, -24f), new Vector2(1040f, 250f));
+        HorizontalLayoutGroup layout = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 10f;
+        layout.childAlignment = TextAnchor.MiddleCenter;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = false;
+
+        layoutButtons.Clear();
+        (WallLayoutKind kind, string label)[] presets =
+        {
+            (WallLayoutKind.SideBySidePair, "Pair"),
+            (WallLayoutKind.TriptychRow, "Triptych"),
+            (WallLayoutKind.VerticalStack, "Stack"),
+            (WallLayoutKind.Grid2x2, "2x2 Grid"),
+            (WallLayoutKind.GalleryTrio, "Gallery"),
+            (WallLayoutKind.MixedPair, "Mixed")
+        };
+
+        for (int i = 0; i < presets.Length; i++)
+        {
+            WallLayoutKind kind = presets[i].kind;
+            Button card = WallArtUI.CreateButton("Layout_" + kind, row, null, 0f, 26);
+            WallArtUI.SetPreferredSize(card.gameObject, 162f, 236f);
+            card.onClick.AddListener(() => OnLayoutPresetClicked(kind));
+
+            BuildLayoutDiagram(card.transform, kind);
+
+            TextMeshProUGUI label = WallArtUI.CreateLabel("Label", card.transform, presets[i].label, 24f, WallArtUI.Text);
+            WallArtUI.Place(label.rectTransform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 16f), new Vector2(154f, 38f));
+
+            layoutButtons.Add(new KeyValuePair<WallLayoutKind, Button>(kind, card));
+        }
+
+        layoutPanel.SetActive(false);
+    }
+
+    private static void BuildLayoutDiagram(Transform parent, WallLayoutKind kind)
+    {
+        RectTransform root = WallArtUI.CreateRect("Diagram", parent);
+        WallArtUI.Place(root, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(124f, 130f));
+
+        Color c = new Color(0.75f, 0.82f, 0.92f, 0.95f);
+        switch (kind)
+        {
+            case WallLayoutKind.SideBySidePair:
+                AddMiniPoster(root, new Vector2(-24f, 0f), new Vector2(38f, 54f), c);
+                AddMiniPoster(root, new Vector2(24f, 0f), new Vector2(38f, 54f), c);
+                break;
+            case WallLayoutKind.TriptychRow:
+                AddMiniPoster(root, new Vector2(-36f, 0f), new Vector2(28f, 44f), c);
+                AddMiniPoster(root, new Vector2(0f, 0f), new Vector2(28f, 44f), c);
+                AddMiniPoster(root, new Vector2(36f, 0f), new Vector2(28f, 44f), c);
+                break;
+            case WallLayoutKind.VerticalStack:
+                AddMiniPoster(root, new Vector2(0f, 28f), new Vector2(36f, 48f), c);
+                AddMiniPoster(root, new Vector2(0f, -28f), new Vector2(36f, 48f), c);
+                break;
+            case WallLayoutKind.Grid2x2:
+                AddMiniPoster(root, new Vector2(-22f, 26f), new Vector2(34f, 44f), c);
+                AddMiniPoster(root, new Vector2(22f, 26f), new Vector2(34f, 44f), c);
+                AddMiniPoster(root, new Vector2(-22f, -26f), new Vector2(34f, 44f), c);
+                AddMiniPoster(root, new Vector2(22f, -26f), new Vector2(34f, 44f), c);
+                break;
+            case WallLayoutKind.GalleryTrio:
+                AddMiniPoster(root, new Vector2(-24f, 0f), new Vector2(46f, 66f), c);
+                AddMiniPoster(root, new Vector2(26f, 22f), new Vector2(30f, 38f), c);
+                AddMiniPoster(root, new Vector2(26f, -22f), new Vector2(30f, 38f), c);
+                break;
+            case WallLayoutKind.MixedPair:
+                AddMiniPoster(root, new Vector2(-26f, 0f), new Vector2(34f, 52f), c);
+                AddMiniPoster(root, new Vector2(24f, 0f), new Vector2(50f, 34f), c);
+                break;
+        }
+    }
+
+    private static void AddMiniPoster(Transform parent, Vector2 pos, Vector2 size, Color color)
+    {
+        Image img = WallArtUI.CreateImage("Slot", parent, color, 4);
+        img.raycastTarget = false;
+        WallArtUI.Place(img.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), pos, size);
     }
 }

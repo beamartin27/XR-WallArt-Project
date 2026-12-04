@@ -82,7 +82,7 @@ public class ARDebugHUD : MonoBehaviour
         float worstWallTilt = 0f;
         foreach (var p in FindObjectsByType<ARPlane>(FindObjectsSortMode.None))
         {
-            if (p.alignment == PlaneAlignment.Vertical)
+            if (WallDetection.IsWall(p))
             {
                 vertical++;
                 // A real wall's normal should be ~90° from world up
@@ -93,6 +93,10 @@ public class ARDebugHUD : MonoBehaviour
             else other++;
         }
         m_Text.AppendLine($"Planes  vertical: {vertical}  horizontal: {horizontal}  other: {other}");
+        if (WallBoundsManager.Instance != null)
+        {
+            m_Text.AppendLine($"Bounded walls: {WallBoundsManager.Instance.BoundedWallCount}  corners: {WallBoundsManager.Instance.CornerIntersectionCount}");
+        }
         m_Text.AppendLine($"Wall normals off-horizontal (max): {worstWallTilt:0}°");
         // Which of WallDetection's sources answered the last wall raycast (plane / extended plane / estimated surface)
         m_Text.AppendLine($"Last wall hit: {WallDetection.LastSource}");

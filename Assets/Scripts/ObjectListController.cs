@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -95,22 +96,80 @@ public class ObjectListController : MonoBehaviour
                     btn.onClick.RemoveAllListeners();
                     btn.onClick.AddListener(selectBtn.SelectArtwork);
                 }
+                ApplyThumbnailPhysicalSize(button, selectBtn.targetPrefab);
             }
 
             buttons.Add(button);
             selectableImages.Add(selectBtn != null ? button.GetComponent<Image>() : null);
             if (button.activeSelf) {
-                contentWidth += button.GetComponent<RectTransform>().rect.width;
+                LayoutElement le = button.GetComponent<LayoutElement>();
+                float w = (le != null && le.preferredWidth > 0f) ? le.preferredWidth : button.GetComponent<RectTransform>().rect.width;
+                contentWidth += w;
                 visibleCount++;
             }
         }
         if (buttons.Count > 0) {
             HorizontalLayoutGroup layout = buttonsContent.GetComponent<HorizontalLayoutGroup>();
             if (layout != null) {
+                layout.childAlignment = TextAnchor.MiddleCenter;
                 contentWidth += layout.padding.left + layout.padding.right + layout.spacing * Mathf.Max(0, visibleCount - 1);
             }
             RectTransform contentRect = buttonsContent.GetComponent<RectTransform>();
             contentRect.sizeDelta = new Vector2(contentWidth, contentRect.sizeDelta.y);
+        }
+    }
+
+    static void ApplyThumbnailPhysicalSize(GameObject tile, GameObject targetPrefab)
+    {
+        if (tile == null || targetPrefab == null) return;
+
+        ArtworkProperties props = targetPrefab.GetComponent<ArtworkProperties>();
+        Vector2 baseDims = props != null ? props.baseDimensionsMeters : new Vector2(0.297f, 0.420f);
+        Vector3 prefabScale = targetPrefab.transform.localScale;
+        float placedW = baseDims.x * Mathf.Abs(prefabScale.x);
+        float placedH = baseDims.y * Mathf.Abs(prefabScale.y);
+
+        // Uniform pixels-per-meter scale so A4 is visibly ~0.71x the size of A3 in the drawer
+        const float k_PixelsPerMeter = 520f;
+        float wPx = placedW * k_PixelsPerMeter;
+        float hPx = placedH * k_PixelsPerMeter;
+
+        // Clamp only if an extreme size would overflow the drawer height/width
+        float maxScale = Mathf.Min(1f, Mathf.Min(320f / Mathf.Max(1f, wPx), 255f / Mathf.Max(1f, hPx)));
+        wPx = Mathf.Max(72f, wPx * maxScale);
+        hPx = Mathf.Max(72f, hPx * maxScale);
+
+        RectTransform rt = tile.GetComponent<RectTransform>();
+        if (rt != null)
+        {
+            rt.sizeDelta = new Vector2(wPx, hPx);
+        }
+        LayoutElement le = tile.GetComponent<LayoutElement>();
+        if (le == null) le = tile.AddComponent<LayoutElement>();
+        le.preferredWidth = wPx;
+        le.preferredHeight = hPx;
+        le.minWidth = wPx;
+        le.minHeight = hPx;
+
+        // Show exact placed dimensions in cm on a clean badge at the bottom of the thumbnail
+        int cmW = Mathf.RoundToInt(placedW * 100f);
+        int cmH = Mathf.RoundToInt(placedH * 100f);
+        string dimText = $"{cmW}×{cmH}cm";
+
+        Transform badgeT = tile.transform.Find("DimensionBadge");
+        TextMeshProUGUI badgeLabel;
+        if (badgeT == null)
+        {
+            Image badgeBg = WallArtUI.CreateImage("DimensionBadge", tile.transform, new Color(0.05f, 0.06f, 0.08f, 0.82f), 10);
+            badgeBg.raycastTarget = false;
+            WallArtUI.Place(badgeBg.rectTransform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 4f), new Vector2(124f, 28f));
+            badgeLabel = WallArtUI.CreateLabel("Text", badgeBg.transform, dimText, 19f, Color.white);
+            WallArtUI.Stretch(badgeLabel.rectTransform);
+        }
+        else
+        {
+            badgeLabel = badgeT.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (badgeLabel != null) badgeLabel.text = dimText;
         }
     }
 

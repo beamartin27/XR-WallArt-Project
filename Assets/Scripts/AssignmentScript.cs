@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using TMPro;
 using UnityEngine;
 using Touch = UnityEngine.InputSystem.EnhancedTouch.Touch;
@@ -160,14 +160,30 @@ public class AssignmentScript : Singleton<AssignmentScript> {
             return;
 
         Vector3 anchorPoint = interactable.currentAnchorPointInWorld;
+        float prevScaleX = arObject.transform.localScale.x;
 
         // Vector from the anchor to the object's current pivot
         Vector3 offsetFromAnchor = arObject.transform.position - anchorPoint;
 
-        // Scale the object
-        arObject.transform.localScale *= scaleRate;
+        // Scale the object (keep Z unstretched for framed flat posters)
+        if (ArtworkFrame.CanFrame(arObject))
+        {
+            Vector3 s = arObject.transform.localScale;
+            arObject.transform.localScale = new Vector3(s.x * scaleRate, s.y * scaleRate, 1f);
+            ArtworkFrame frame = arObject.GetComponent<ArtworkFrame>();
+            if (frame != null) frame.SyncDepthScale();
+        }
+        else
+        {
+            arObject.transform.localScale *= scaleRate;
+        }
 
         // Scale the pivot's offset by the same amount
         arObject.transform.position = anchorPoint + offsetFromAnchor * scaleRate;
+
+        if (WallLayoutManager.Instance != null)
+        {
+            WallLayoutManager.Instance.ResolveResizeCollisions(interactable, prevScaleX, anchorPoint);
+        }
     }
 }

@@ -52,6 +52,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
         }
         isPreviewActive = false;
         previewHit = default;
+        WallArtCoach.SetDragReadout(null);
     }
 
     public void SetSelection(ARInteractable target) {
@@ -145,6 +146,9 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
     }
 
     public void OnPrimaryTouchBeganWhenSelected() {
+        if (RoomScanManager.Instance != null && RoomScanManager.Instance.IsScanning) {
+            return;
+        }
         if (EventSystem.current.IsPointerOverGameObject()) {
             return;
         }
@@ -178,6 +182,9 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
     }
 
     public void OnPrimayTouchBegan() {
+        if (RoomScanManager.Instance != null && RoomScanManager.Instance.IsScanning) {
+            return;
+        }
         if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) {
             return;
         }
@@ -232,7 +239,28 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
 
             // Smoothly update registration and position flush against the detected wall
             AssignmentScript.Instance.GeometricRegistration(previewInstance, hit.point, hit.normal, hit.plane);
+
+            // Clamp preview inside bounded wall edges and show live edge/floor distances
+            Vector3 finalPoint = hit.point;
+            if (hit.plane != null && WallBoundsManager.Instance != null) {
+                var arPlane = hit.plane.GetComponent<UnityEngine.XR.ARFoundation.ARPlane>();
+                if (arPlane != null) {
+                    GetArtworkHalfExtentsOnWall(previewInstance, arPlane, out float halfW, out float halfH);
+                    if (WallLayoutManager.Instance != null) {
+                        finalPoint = WallLayoutManager.Instance.ResolveOverlapForMovedPoster(null, arPlane, finalPoint, halfW, halfH);
+                    }
+                    finalPoint = WallBoundsManager.Instance.ClampPointToWall(arPlane, finalPoint, halfW, halfH, out _);
+                    if ((finalPoint - hit.point).sqrMagnitude > 1e-6f) {
+                        AssignmentScript.Instance.GeometricRegistration(previewInstance, finalPoint, hit.normal, hit.plane);
+                    }
+                    WallArtCoach.SetDragReadout(WallBoundsManager.Instance.FormatEdgeReadout(arPlane, finalPoint, halfW, halfH));
+                }
+            } else {
+                WallArtCoach.SetDragReadout(null);
+            }
+
             previewInstance.SetActive(true);
+            hit.point = finalPoint;
             previewHit = hit;
         }
     }
@@ -292,6 +320,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
             if (ObjectListController.Instance != null) {
                 ObjectListController.Instance.ClearSelectionHighlight();
             }
+            WallArtCoach.SetDragReadout(null);
         } else {
             CancelPlacementPreview();
         }
@@ -354,6 +383,21 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
                     // Place the object's anchor on the detected wall
                     Vector3 targetAnchor = dragHit.point + offsetAlongPlane;
 
+                    if (dragHit.plane != null && WallBoundsManager.Instance != null) {
+                        var arPlane = dragHit.plane.GetComponent<UnityEngine.XR.ARFoundation.ARPlane>();
+                        if (arPlane != null) {
+                            GetArtworkHalfExtentsOnWall(currentSelectedObject.gameObject, arPlane, out float halfW, out float halfH);
+                            if (WallLayoutManager.Instance != null) {
+                                targetAnchor = WallLayoutManager.Instance.SnapAndShowGuides(currentSelectedObject, arPlane, targetAnchor, halfW, halfH);
+                                targetAnchor = WallLayoutManager.Instance.ResolveOverlapForMovedPoster(currentSelectedObject, arPlane, targetAnchor, halfW, halfH);
+                            }
+                            targetAnchor = WallBoundsManager.Instance.ClampPointToWall(arPlane, targetAnchor, halfW, halfH, out _);
+                            WallArtCoach.SetDragReadout(WallBoundsManager.Instance.FormatEdgeReadout(arPlane, targetAnchor, halfW, halfH));
+                        }
+                    } else {
+                        WallArtCoach.SetDragReadout(null);
+                    }
+
                     AssignmentScript.Instance.GeometricRegistration(
                         currentSelectedObject.gameObject,
                         targetAnchor,
@@ -365,6 +409,16 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
         } else {
             isDragging = false;
             draggingStartWorldPosition = null;
+            WallArtCoach.SetDragReadout(null);
+            if (WallLayoutManager.Instance != null) WallLayoutManager.Instance.HideGuides();
+        }
+    }
+
+    static void GetArtworkHalfExtentsOnWall(GameObject obj, UnityEngine.XR.ARFoundation.ARPlane arPlane, out float halfW, out float halfH) {
+        if (WallBoundsManager.Instance != null && WallBoundsManager.Instance.TryGetBounds(arPlane, out WallBounds wb)) {
+            ArtworkFrame.GetOuterWorldHalfExtents(obj, wb.uAxis, wb.vAxis, out halfW, out halfH);
+        } else {
+            ArtworkFrame.GetOuterWorldHalfExtents(obj, Vector3.right, Vector3.up, out halfW, out halfH);
         }
     }
     internal void SetTargetPrefab(GameObject targetPrefab) {
@@ -376,6 +430,10 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
     // Update is called once per frame
     void Update()
     {
+        if (RoomScanManager.Instance != null && RoomScanManager.Instance.IsScanning) {
+            return;
+        }
+
         if (spawnLockTimer > 0.0f) {
             spawnLockTimer -= Time.deltaTime;
         }
