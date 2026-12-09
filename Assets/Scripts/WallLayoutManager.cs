@@ -425,6 +425,7 @@ public class WallLayoutManager : MonoBehaviour
                 if (prefab == null) continue;
 
                 GameObject clone = Instantiate(prefab, targetPos, Quaternion.identity);
+                ArtworkSource.Tag(clone, prefab);
                 clone.SetActive(true);
                 ArtworkSizeManager.SetArtworkScale(clone, baseScale * slot.scaleMultiplier);
 

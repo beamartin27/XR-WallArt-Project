@@ -99,6 +99,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
 
         // Instantiate new artwork at the exact same position, rotation, and scale
         GameObject newObj = Instantiate(newPrefab, pos, rot);
+        ArtworkSource.Tag(newObj, newPrefab);
         newObj.SetActive(true);
         newObj.transform.localScale = scale;
 
@@ -215,6 +216,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
         if (hit.valid) {
             if (previewInstance == null) {
                 previewInstance = Instantiate(currentChosenPrefab, hit.point, Quaternion.identity);
+                ArtworkSource.Tag(previewInstance, currentChosenPrefab);
                 previewInstance.SetActive(true);
                 previewInstance.name = "Artwork_Preview";
 

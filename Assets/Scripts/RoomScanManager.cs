@@ -22,7 +22,11 @@ public class RoomScanManager : MonoBehaviour
     TextMeshProUGUI m_DoneButtonLabel;
     float m_NextUpdate;
 
-    public static RoomScanManager Create(Canvas canvas, WallArtUIController controller)
+    /// <param name="startScanning">
+    /// False skips the scan step, e.g. when the app was opened with a picture from the Share menu
+    /// and should go straight to hanging it. Walls keep being detected in the background either way.
+    /// </param>
+    public static RoomScanManager Create(Canvas canvas, WallArtUIController controller, bool startScanning = true)
     {
         if (Instance != null) return Instance;
         var go = new GameObject("RoomScanManager");
@@ -30,7 +34,15 @@ public class RoomScanManager : MonoBehaviour
         mgr.m_Controller = controller;
         mgr.BuildUI(canvas);
         Instance = mgr;
-        mgr.BeginScan();
+        if (startScanning)
+        {
+            mgr.BeginScan();
+        }
+        else
+        {
+            mgr.IsScanning = false;
+            mgr.m_Root.SetActive(false);
+        }
         return mgr;
     }
 
@@ -58,6 +70,12 @@ public class RoomScanManager : MonoBehaviour
 
     public void FinishScan()
     {
+        FinishScan(true);
+    }
+
+    /// <param name="announce">Show the "Room ready" confirmation.</param>
+    public void FinishScan(bool announce)
+    {
         if (!IsScanning) return;
         IsScanning = false;
         if (m_Root != null) m_Root.SetActive(false);
@@ -72,6 +90,7 @@ public class RoomScanManager : MonoBehaviour
             m_Controller.SetToolbarVisible(true);
         }
 
+        if (!announce) return;
         int walls = WallDetection.WallCount;
         WallArtCoach.Toast(walls > 0 ? "Room ready" : "You can scan walls anytime");
     }

@@ -87,6 +87,113 @@ public class PhotoPickerReceiver : MonoBehaviour
     {
         NativePhotoPicker.Complete(message);
     }
+
+    // Called from native code
+    public void OnPhotoSaved(string message)
+    {
+        NativePhotoSaver.Complete(message);
+    }
+}
+
+/// <summary>
+/// Pictures sent to the app from the iOS Share menu.
+///
+/// The share extension (Assets/Plugins/iOS/ShareExtension~) saves each shared picture, already
+/// upright and downscaled, into a folder the app and the extension share. This class takes them
+/// out of that folder. Elsewhere it is always empty; use <see cref="SharedImageInbox.Receive"/>
+/// to simulate a shared picture in the Editor.
+/// </summary>
+public static class NativeShareInbox
+{
+    /// <summary>Number of shared pictures waiting to be picked up.</summary>
+    public static int PendingCount
+    {
+        get
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return WallArt_SharedImageCount();
+#else
+            return 0;
+#endif
+        }
+    }
+
+    /// <summary>
+    /// Takes the oldest waiting picture. Returns the path of a temporary JPEG the caller should
+    /// delete after use, or null when nothing is waiting.
+    /// </summary>
+    public static string TakeNext()
+    {
+#if UNITY_IOS && !UNITY_EDITOR
+        return WallArt_TakeSharedImage();
+#else
+        return null;
+#endif
+    }
+
+#if UNITY_IOS && !UNITY_EDITOR
+    [DllImport("__Internal")]
+    static extern int WallArt_SharedImageCount();
+
+    [DllImport("__Internal")]
+    static extern string WallArt_TakeSharedImage();
+#endif
+}
+
+/// <summary>
+/// Saves an image file to the user's photo library (iPhone). In the Editor and on other
+/// platforms the file is copied to a "Photos" folder in the app's data folder instead.
+/// </summary>
+public static class NativePhotoSaver
+{
+    static Action<string> s_Callback;
+
+    public static bool IsBusy => s_Callback != null;
+
+    /// <summary><paramref name="onDone"/> receives null on success, or a message to show the user.</summary>
+    public static void Save(string imagePath, Action<string> onDone)
+    {
+        if (s_Callback != null)
+        {
+            onDone?.Invoke("Still saving the last photo");
+            return;
+        }
+
+#if UNITY_IOS && !UNITY_EDITOR
+        s_Callback = onDone;
+        PhotoPickerReceiver.Ensure();
+        WallArt_SaveImageToPhotos(imagePath, PhotoPickerReceiver.ObjectName, nameof(PhotoPickerReceiver.OnPhotoSaved));
+#else
+        try
+        {
+            string folder = System.IO.Path.Combine(Application.persistentDataPath, "Photos");
+            System.IO.Directory.CreateDirectory(folder);
+            string destination = System.IO.Path.Combine(folder, System.IO.Path.GetFileName(imagePath));
+            System.IO.File.Copy(imagePath, destination, true);
+            Debug.Log("NativePhotoSaver: saved " + destination);
+            onDone?.Invoke(null);
+        }
+        catch (Exception e)
+        {
+            onDone?.Invoke(e.Message);
+        }
+#endif
+    }
+
+    internal static void Complete(string message)
+    {
+        Action<string> callback = s_Callback;
+        s_Callback = null;
+        if (callback == null) return;
+
+        if (message != null && message.StartsWith("error:")) callback(message.Substring("error:".Length));
+        else callback(null);
+    }
+
+#if UNITY_IOS && !UNITY_EDITOR
+    [DllImport("__Internal")]
+    static extern void WallArt_SaveImageToPhotos(string path, string gameObjectName, string callbackName);
+#endif
 }
 
 /// <summary>Short taps of haptic feedback (iPhone only; does nothing elsewhere).</summary>
