@@ -20,6 +20,9 @@ public class ARDebugHUD : MonoBehaviour
     float m_NextUpdate;
     bool m_Visible = false;
 
+    /// <summary>While true nothing is drawn (clean photos of the wall).</summary>
+    public static bool Suppressed;
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Create()
     {
@@ -105,6 +108,7 @@ public class ARDebugHUD : MonoBehaviour
 
     void OnGUI()
     {
+        if (Suppressed) return;
         if (m_Style == null)
         {
             m_Style = new GUIStyle(GUI.skin.box)

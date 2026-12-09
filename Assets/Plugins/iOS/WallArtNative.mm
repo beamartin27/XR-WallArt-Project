@@ -1,6 +1,9 @@
 // Native iOS helpers for XR Wall Art:
 //  - a photo picker so users can hang their own pictures
 //  - light haptic feedback
+//  - the inbox for pictures sent from the iOS Share menu (written by the share extension in
+//    ShareExtension~, read here through the App Group container both targets belong to)
+//  - saving a photo of the wall to the user's photo library
 //
 // The picker is PHPickerViewController (iOS 14+). It runs out of process, so the app needs no
 // photo-library permission and no usage description in Info.plist: the user simply picks one image.
@@ -144,7 +147,135 @@ static WallArtPhotoPicker* s_ActivePicker = nil;
 
 @end
 
+// ---------------------------------------------------------------- share inbox
+
+// Folder inside the App Group container where the share extension leaves pictures for the app.
+// The group id is written into Info.plist by the build (Assets/Editor/IOSSharePostBuild.cs).
+static NSURL* WallArtSharedInboxURL(void)
+{
+    NSString* group = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"WallArtAppGroup"];
+    if (group.length == 0) return nil;
+    NSURL* container = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group];
+    if (container == nil) return nil;
+    return [container URLByAppendingPathComponent:@"SharedImages" isDirectory:YES];
+}
+
+// Pictures waiting in the inbox, oldest first (file names start with a timestamp).
+static NSArray<NSURL*>* WallArtPendingSharedImages(void)
+{
+    NSURL* inbox = WallArtSharedInboxURL();
+    if (inbox == nil) return @[];
+
+    NSArray<NSURL*>* files = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:inbox
+                                                         includingPropertiesForKeys:nil
+                                                                            options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                              error:nil];
+    NSMutableArray<NSURL*>* images = [NSMutableArray array];
+    for (NSURL* file in files)
+    {
+        if ([file.lastPathComponent hasPrefix:@"shared_"] && [[file.pathExtension lowercaseString] isEqualToString:@"jpg"])
+            [images addObject:file];
+    }
+    [images sortUsingComparator:^NSComparisonResult(NSURL* a, NSURL* b) {
+        return [a.lastPathComponent compare:b.lastPathComponent];
+    }];
+    return images;
+}
+
+// ---------------------------------------------------------------- saving to Photos
+
+@interface WallArtPhotoSaver : NSObject
+@property(nonatomic, copy) NSString* gameObjectName;
+@property(nonatomic, copy) NSString* callbackName;
+@end
+
+static NSMutableSet<WallArtPhotoSaver*>* s_ActiveSavers = nil;
+
+@implementation WallArtPhotoSaver
+
+- (void)finishWithResult:(NSString*)result
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UnitySendMessage([self.gameObjectName UTF8String], [self.callbackName UTF8String], [result UTF8String]);
+        [s_ActiveSavers removeObject:self];
+    });
+}
+
+- (void)image:(UIImage*)image didFinishSavingWithError:(NSError*)error contextInfo:(void*)contextInfo
+{
+    if (error == nil)
+    {
+        [self finishWithResult:@"ok"];
+        return;
+    }
+    NSString* reason = error.localizedDescription ?: @"The photo could not be saved";
+    [self finishWithResult:[@"error:" stringByAppendingString:reason]];
+}
+
+@end
+
 extern "C" {
+
+// Number of pictures the share extension has left for the app.
+int WallArt_SharedImageCount(void)
+{
+    @autoreleasepool
+    {
+        return (int)WallArtPendingSharedImages().count;
+    }
+}
+
+// Moves the oldest waiting picture into the app's temporary folder and returns its path
+// (malloc'ed; the C# marshaller frees it), or NULL when the inbox is empty.
+char* WallArt_TakeSharedImage(void)
+{
+    @autoreleasepool
+    {
+        NSFileManager* files = [NSFileManager defaultManager];
+        for (NSURL* file in WallArtPendingSharedImages())
+        {
+            NSString* name = [@"wallart_pick_" stringByAppendingString:file.lastPathComponent];
+            NSString* destination = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+            NSURL* destinationURL = [NSURL fileURLWithPath:destination];
+            [files removeItemAtURL:destinationURL error:nil];
+
+            BOOL moved = [files moveItemAtURL:file toURL:destinationURL error:nil];
+            if (!moved)
+            {
+                moved = [files copyItemAtURL:file toURL:destinationURL error:nil];
+                // Never offer the same file forever, even if it could not be read
+                [files removeItemAtURL:file error:nil];
+            }
+            if (moved) return strdup([destination UTF8String]);
+        }
+        return NULL;
+    }
+}
+
+// Saves a JPEG/PNG file to the photo library. iOS asks the user for "add only" access the first
+// time (NSPhotoLibraryAddUsageDescription, set by the build). Reports "ok" or "error:<reason>".
+void WallArt_SaveImageToPhotos(const char* path, const char* gameObjectName, const char* callbackName)
+{
+    NSString* filePath = [NSString stringWithUTF8String:path ? path : ""];
+    NSString* gameObject = [NSString stringWithUTF8String:gameObjectName ? gameObjectName : ""];
+    NSString* callback = [NSString stringWithUTF8String:callbackName ? callbackName : ""];
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WallArtPhotoSaver* saver = [[WallArtPhotoSaver alloc] init];
+        saver.gameObjectName = gameObject;
+        saver.callbackName = callback;
+        if (s_ActiveSavers == nil) s_ActiveSavers = [NSMutableSet set];
+        [s_ActiveSavers addObject:saver]; // keeps the callback target alive until iOS answers
+
+        UIImage* image = [UIImage imageWithContentsOfFile:filePath];
+        if (image == nil)
+        {
+            [saver finishWithResult:@"error:The photo could not be read"];
+            return;
+        }
+        UIImageWriteToSavedPhotosAlbum(image, saver, @selector(image:didFinishSavingWithError:contextInfo:), NULL);
+    });
+}
 
 void WallArt_PickImage(const char* gameObjectName, const char* callbackName, int maxPixelSize)
 {

@@ -10,6 +10,8 @@ using UnityEngine.UI;
 /// - Art opens the drawer of pictures (built-in artwork plus the user's own photos).
 /// - Frame opens the frame styles. With a picture selected it reframes that picture;
 ///   with nothing selected it sets the frame for the next picture.
+/// - Layouts suggests multi-poster arrangements for the wall.
+/// - Save takes a clean photo of the wall and keeps setups to compare later.
 /// - Size shows the size presets with their real dimensions.
 /// - Delete removes the selected picture.
 ///
@@ -25,7 +27,8 @@ public class WallArtUIController : MonoBehaviour
         Art,
         Size,
         Frame,
-        Layout
+        Layout,
+        Save
     }
 
     [Header("Primary Navigation Buttons")]
@@ -78,6 +81,8 @@ public class WallArtUIController : MonoBehaviour
     private GameObject layoutPanel;
     private TextMeshProUGUI layoutCaption;
     private readonly List<KeyValuePair<WallLayoutKind, Button>> layoutButtons = new List<KeyValuePair<WallLayoutKind, Button>>();
+    private Button saveNavButton;
+    private WallArtSavePanel savePanel;
 
     private static ARInteractable Selected =>
         ScreenRayInteractor.Instance != null ? ScreenRayInteractor.Instance.currentSelectedObject : null;
@@ -223,10 +228,18 @@ public class WallArtUIController : MonoBehaviour
             }
             BuildFramePanel();
             BuildLayoutPanel();
+            if (objectListDrawer != null && objectListDrawer.itemListController != null)
+            {
+                savePanel = WallArtSavePanel.Create(objectListDrawer.itemListController);
+            }
             WallBoundsManager.Ensure();
             WallLayoutManager.Ensure();
             WallArtCoach.Create(canvas, this);
-            RoomScanManager.Create(canvas, this);
+
+            // Opened with a picture from the Share menu: skip the scan step and go straight to
+            // hanging it (SharedImageInbox takes over once the artwork library is ready).
+            SharedImageInbox.Ensure(this);
+            RoomScanManager.Create(canvas, this, !SharedImageInbox.HasPending);
         }
         if (objectListDrawer != null)
         {
@@ -252,6 +265,7 @@ public class WallArtUIController : MonoBehaviour
         {
             layoutPanel.SetActive(false);
         }
+        SetSavePanelVisible(false);
 
         activePanel = ActiveDrawerPanel.None;
 
@@ -444,6 +458,7 @@ public class WallArtUIController : MonoBehaviour
     public void ShowArtPanel()
     {
         activePanel = ActiveDrawerPanel.Art;
+        SetSavePanelVisible(false);
 
         if (sizePresetsPanel != null)
         {
@@ -501,6 +516,7 @@ public class WallArtUIController : MonoBehaviour
     {
         if (framePanel == null) return;
         activePanel = ActiveDrawerPanel.Frame;
+        SetSavePanelVisible(false);
 
         if (objectListDrawer != null && objectListDrawer.itemList != null)
         {
@@ -594,6 +610,7 @@ public class WallArtUIController : MonoBehaviour
     public void ShowSizePanel()
     {
         activePanel = ActiveDrawerPanel.Size;
+        SetSavePanelVisible(false);
 
         if (objectListDrawer != null && objectListDrawer.itemList != null)
         {
@@ -655,6 +672,7 @@ public class WallArtUIController : MonoBehaviour
                 if (sizePresetsPanel != null) sizePresetsPanel.SetActive(false);
                 if (framePanel != null) framePanel.SetActive(false);
                 if (layoutPanel != null) layoutPanel.SetActive(false);
+                SetSavePanelVisible(false);
             });
         }
         else
@@ -671,6 +689,59 @@ public class WallArtUIController : MonoBehaviour
             {
                 layoutPanel.SetActive(false);
             }
+            SetSavePanelVisible(false);
+        }
+    }
+
+    // ------------------------------------------------------------------ Save (photo + setups)
+
+    public void OnSaveNavClicked()
+    {
+        if (Time.unscaledTime - lastNavClickTime < 0.25f) return;
+        lastNavClickTime = Time.unscaledTime;
+
+        if (activePanel == ActiveDrawerPanel.Save && objectListDrawer != null && objectListDrawer.IsDrawerOpen)
+        {
+            CloseDrawer();
+        }
+        else
+        {
+            ShowSavePanel();
+        }
+    }
+
+    public void ShowSavePanel()
+    {
+        if (savePanel == null) return;
+        activePanel = ActiveDrawerPanel.Save;
+
+        if (objectListDrawer != null && objectListDrawer.itemList != null)
+        {
+            objectListDrawer.itemList.gameObject.SetActive(false);
+        }
+        if (sizePresetsPanel != null)
+        {
+            sizePresetsPanel.SetActive(false);
+        }
+        if (framePanel != null)
+        {
+            framePanel.SetActive(false);
+        }
+        if (layoutPanel != null)
+        {
+            layoutPanel.SetActive(false);
+        }
+        SetSavePanelVisible(true);
+
+        OpenDrawerForOptions();
+        RefreshNavHighlight();
+    }
+
+    private void SetSavePanelVisible(bool visible)
+    {
+        if (savePanel != null && savePanel.gameObject.activeSelf != visible)
+        {
+            savePanel.gameObject.SetActive(visible);
         }
     }
 
@@ -695,6 +766,7 @@ public class WallArtUIController : MonoBehaviour
     {
         if (layoutPanel == null) return;
         activePanel = ActiveDrawerPanel.Layout;
+        SetSavePanelVisible(false);
 
         if (objectListDrawer != null && objectListDrawer.itemList != null)
         {
@@ -768,30 +840,35 @@ public class WallArtUIController : MonoBehaviour
 
     public void OnSizePresetClicked(ArtworkSizePreset preset)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.ApplyPreset(preset);
-        }
-        Haptics.Light();
-        UpdateSizeButtonsHighlight(preset);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.ApplyPreset(preset);
+
+        // The resize is undone when the wall has no room for it: show the size the picture really has
+        ArtworkSizePreset actual = ArtworkSizeManager.Instance.GetCurrentPreset();
+        if (actual == preset) Haptics.Light();
+        UpdateSizeButtonsHighlight(actual);
     }
 
     public void OnGeneralSizePresetClicked(GeneralSizePreset preset)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.ApplyGeneralPreset(preset);
-        }
-        UpdateGeneralSizeButtonsHighlight(preset);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.ApplyGeneralPreset(preset);
+
+        GeneralSizePreset actual = ArtworkSizeManager.Instance.GetCurrentGeneralPreset();
+        if (actual == preset) Haptics.Light();
+        UpdateGeneralSizeButtonsHighlight(actual);
     }
 
     public void OnOrientationPresetClicked(ArtworkOrientation orientation)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.SetOrientation(orientation);
-        }
-        UpdateOrientationButtonsHighlight(orientation);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.SetOrientation(orientation);
+
+        // Turning is undone when the wall has no room for it
+        ArtworkOrientation actual = ArtworkSizeManager.Instance.GetCurrentOrientation();
+        if (actual == orientation) Haptics.Light();
+        UpdateOrientationButtonsHighlight(actual);
+        UpdateSizeLabels();
     }
 
     /// <summary>
@@ -974,6 +1051,7 @@ public class WallArtUIController : MonoBehaviour
         SetNavActive(artworkNavButton, activePanel == ActiveDrawerPanel.Art);
         SetNavActive(frameNavButton, activePanel == ActiveDrawerPanel.Frame);
         SetNavActive(layoutNavButton, activePanel == ActiveDrawerPanel.Layout);
+        SetNavActive(saveNavButton, activePanel == ActiveDrawerPanel.Save);
         SetNavActive(sizeNavButton, activePanel == ActiveDrawerPanel.Size);
         SetNavActive(trashNavButton, false);
     }
@@ -1023,8 +1101,9 @@ public class WallArtUIController : MonoBehaviour
         toolbar.anchoredPosition = new Vector2(0f, WallArtUI.BottomInset + 22f);
 
         HorizontalLayoutGroup layout = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
-        layout.padding = new RectOffset(14, 14, 14, 14);
-        layout.spacing = 12f;
+        // Six buttons show when a picture is selected: sized so the bar still fits the screen width
+        layout.padding = new RectOffset(12, 12, 14, 14);
+        layout.spacing = 10f;
         layout.childAlignment = TextAnchor.MiddleCenter;
         layout.childControlWidth = true;
         layout.childControlHeight = true;
@@ -1042,6 +1121,10 @@ public class WallArtUIController : MonoBehaviour
         layoutNavButton.onClick.AddListener(OnLayoutNavClicked);
         AdoptNavButton(layoutNavButton, "Layouts", WallArtUI.Text);
 
+        saveNavButton = WallArtUI.CreateButton("SaveNavButton", toolbar, "Save", 34f, 32);
+        saveNavButton.onClick.AddListener(OnSaveNavClicked);
+        AdoptNavButton(saveNavButton, "Save", WallArtUI.Text);
+
         AdoptNavButton(sizeNavButton, "Size", WallArtUI.Text);
         AdoptNavButton(trashNavButton, "Delete", WallArtUI.Danger);
     }
@@ -1054,7 +1137,7 @@ public class WallArtUIController : MonoBehaviour
         rect.SetParent(toolbar, false);
         rect.localScale = Vector3.one;
         rect.localRotation = Quaternion.identity;
-        WallArtUI.SetPreferredSize(button.gameObject, 178f, 100f);
+        WallArtUI.SetPreferredSize(button.gameObject, 160f, 100f);
 
         Image image = button.GetComponent<Image>();
         if (image != null)
@@ -1082,7 +1165,7 @@ public class WallArtUIController : MonoBehaviour
         label.gameObject.SetActive(true);
         WallArtUI.Stretch(label.rectTransform);
         label.text = text;
-        label.fontSize = 36f;
+        label.fontSize = 34f;
         label.enableAutoSizing = false;
         label.fontStyle = FontStyles.Normal;
         label.alignment = TextAlignmentOptions.Center;

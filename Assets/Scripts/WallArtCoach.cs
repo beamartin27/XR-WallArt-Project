@@ -111,6 +111,28 @@ public class WallArtCoach : MonoBehaviour
         Instance.m_NextEvaluate = 0f;
     }
 
+    /// <summary>
+    /// While true, the wall highlight is switched off at once (no fade). Used for clean photos
+    /// of the wall.
+    /// </summary>
+    public static bool SuppressWallTint
+    {
+        get { return s_SuppressWallTint; }
+        set
+        {
+            s_SuppressWallTint = value;
+            if (value && Instance != null) Instance.HideWallTintNow();
+        }
+    }
+    static bool s_SuppressWallTint;
+
+    void HideWallTintNow()
+    {
+        if (m_PlaneMaterial == null) return;
+        m_PlaneAlpha = m_PlaneAlphaHidden;
+        m_PlaneMaterial.SetColor(k_BaseColor, m_PlaneBaseColor);
+    }
+
     /// <summary>Called when a picture has been hung on the wall.</summary>
     public void NotifyPlaced()
     {
@@ -258,7 +280,7 @@ public class WallArtCoach : MonoBehaviour
 
         if (m_PlaneMaterial == null) return;
 
-        float targetAlpha = show ? k_PlaneAlphaVisible : m_PlaneAlphaHidden;
+        float targetAlpha = show && !s_SuppressWallTint ? k_PlaneAlphaVisible : m_PlaneAlphaHidden;
         if (Mathf.Approximately(m_PlaneAlpha, targetAlpha)) return;
         m_PlaneAlpha = Mathf.MoveTowards(m_PlaneAlpha, targetAlpha, Time.unscaledDeltaTime * 0.6f);
         float blend = Mathf.InverseLerp(m_PlaneAlphaHidden, k_PlaneAlphaVisible, m_PlaneAlpha);

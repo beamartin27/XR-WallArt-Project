@@ -99,6 +99,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
 
         // Instantiate new artwork at the exact same position, rotation, and scale
         GameObject newObj = Instantiate(newPrefab, pos, rot);
+        ArtworkSource.Tag(newObj, newPrefab);
         newObj.SetActive(true);
         newObj.transform.localScale = scale;
 
@@ -110,11 +111,12 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
         ArtworkProperties newProps = newObj.GetComponent<ArtworkProperties>();
         if (newProps != null) {
             newProps.currentPreset = oldPreset;
+            newProps.currentGeneralPreset = ArtworkSizeManager.Instance.GetNearestGeneralPreset(scale.x);
         }
 
         ARInteractable newInteractable = newObj.GetComponent<ARInteractable>();
         if (newInteractable != null) {
-            string baseName = newPrefab.GetComponent<ARInteractable>() != null ? newPrefab.GetComponent<ARInteractable>().objectName : "Artwork";
+            string baseName = newProps != null && !string.IsNullOrEmpty(newProps.artworkTitle) ? newProps.artworkTitle : "Artwork";
             string instanceName = baseName + "_" + newObj.GetInstanceID();
             newInteractable.objectName = instanceName;
             newInteractable.currentAnchorPointInWorld = anchorPoint;
@@ -124,6 +126,18 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
             newObj.name = instanceName;
             if (newObj.GetComponent<WallAttachment>() == null) newObj.AddComponent<WallAttachment>();
             SetSelection(newInteractable);
+
+            // The new picture can have a different shape (e.g. a wide photo in place of a poster)
+            if (normal.sqrMagnitude > 1e-6f) {
+                Vector3 across = Vector3.Cross(Vector3.up, normal).normalized;
+                ArtworkFrame.GetOuterWorldHalfExtents(newObj, across, Vector3.up, out float halfW, out float halfH);
+                if (newProps != null) {
+                    newProps.currentOrientation = halfW > halfH ? ArtworkOrientation.Landscape : ArtworkOrientation.Portrait;
+                }
+                if (WallLayoutManager.Instance != null) {
+                    WallLayoutManager.Instance.ResolveResizeCollisions(newInteractable, scale.x, anchorPoint);
+                }
+            }
         }
     }
     void Start()
@@ -215,6 +229,7 @@ public class ScreenRayInteractor : Singleton<ScreenRayInteractor>
         if (hit.valid) {
             if (previewInstance == null) {
                 previewInstance = Instantiate(currentChosenPrefab, hit.point, Quaternion.identity);
+                ArtworkSource.Tag(previewInstance, currentChosenPrefab);
                 previewInstance.SetActive(true);
                 previewInstance.name = "Artwork_Preview";
 

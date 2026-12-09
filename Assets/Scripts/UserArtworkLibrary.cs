@@ -46,6 +46,9 @@ public class UserArtworkLibrary : MonoBehaviour
 
     public int Count => m_Entries.Count;
 
+    /// <summary>True once the drawer tiles exist and pictures can be imported.</summary>
+    public bool IsReady => m_Ready;
+
     static string LibraryFolder => Path.Combine(Application.persistentDataPath, k_Folder);
 
     public static UserArtworkLibrary Ensure(ObjectListController drawer)
@@ -151,6 +154,58 @@ public class UserArtworkLibrary : MonoBehaviour
             }
             ArmForPlacement(template);
         });
+    }
+
+    /// <summary>
+    /// Imports a picture that arrived from outside the app (the Share menu). Unlike the "Add photo"
+    /// tile this never refuses: when the library is full the oldest picture makes room, because
+    /// the user is in the middle of hanging the new one. Returns the artwork template, or null.
+    /// </summary>
+    public GameObject ImportShared(string sourcePath)
+    {
+        if (!m_Ready) return null;
+        Texture2D texture = LoadTexture(sourcePath);
+        if (texture == null) return null;
+
+        // Entries are in the order they were added: the first is the oldest
+        while (m_Entries.Count >= MaxPictures) Remove(m_Entries[0], true);
+        return ImportTexture(texture);
+    }
+
+    /// <summary>
+    /// A name that identifies one of the user's pictures across launches (its file name), or null
+    /// if <paramref name="template"/> is not one of them or was never saved to disk.
+    /// </summary>
+    public string KeyFor(GameObject template)
+    {
+        if (template == null) return null;
+        foreach (Entry entry in m_Entries)
+        {
+            if (entry.template != template) continue;
+            return string.IsNullOrEmpty(entry.path) ? null : "photo:" + Path.GetFileName(entry.path);
+        }
+        return null;
+    }
+
+    /// <summary>True if <paramref name="template"/> is one of the user's pictures.</summary>
+    public bool Owns(GameObject template)
+    {
+        if (template == null) return false;
+        foreach (Entry entry in m_Entries)
+            if (entry.template == template) return true;
+        return false;
+    }
+
+    /// <summary>Finds the picture a key from <see cref="KeyFor"/> refers to, or null if it was removed.</summary>
+    public GameObject FindTemplate(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        foreach (Entry entry in m_Entries)
+        {
+            if (string.IsNullOrEmpty(entry.path)) continue;
+            if ("photo:" + Path.GetFileName(entry.path) == key) return entry.template;
+        }
+        return null;
     }
 
     /// <summary>Imports an image file (JPEG/PNG). Returns the artwork template, or null on failure.</summary>
@@ -495,7 +550,10 @@ public class UserArtworkLibrary : MonoBehaviour
         return tile;
     }
 
-    void ArmForPlacement(GameObject template)
+    /// <summary>
+    /// Makes <paramref name="template"/> the picture the next touch on a wall will hang.
+    /// </summary>
+    public void ArmForPlacement(GameObject template, string message = "Photo added. Drag it onto your wall")
     {
         ScreenRayInteractor interactor = ScreenRayInteractor.Instance;
         if (interactor != null)
@@ -515,12 +573,12 @@ public class UserArtworkLibrary : MonoBehaviour
         if (scroll != null) scroll.horizontalNormalizedPosition = 0f;
 
         Haptics.Success();
-        WallArtCoach.Toast("Photo added. Drag it onto your wall");
+        WallArtCoach.Toast(message, false, 4f);
     }
 
     // ---------------------------------------------------------------- removing
 
-    void Remove(Entry entry)
+    void Remove(Entry entry, bool quiet = false)
     {
         if (!m_Entries.Remove(entry)) return;
 
@@ -548,6 +606,6 @@ public class UserArtworkLibrary : MonoBehaviour
             m_Drawer.ClearSelectionHighlight();
             m_Drawer.RegisterAllButtons();
         }
-        WallArtCoach.Toast("Photo removed");
+        if (!quiet) WallArtCoach.Toast("Photo removed");
     }
 }

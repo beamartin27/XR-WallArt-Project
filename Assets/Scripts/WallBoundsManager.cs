@@ -45,7 +45,11 @@ public class WallBoundsManager : MonoBehaviour
     const float k_MaxCornerAngle = 160f;
     const float k_MinWallWidth = 0.25f;
     const float k_MinWallHeight = 0.25f;
-    const float k_HorizontalOverestimate = 6.0f;
+    /// <summary>
+    /// A mapped wall patch usually stops a little short of the corner. A corner found within this
+    /// distance of the patch closes that gap; further away, nothing says the wall reaches it.
+    /// </summary>
+    const float k_CornerGap = 0.6f;
     const float k_OtherWallMaxReach = 1.8f;
     const float k_InteriorWallMargin = 0.45f;
     const float k_VerticalOverlapTolerance = 0.6f;
@@ -68,6 +72,10 @@ public class WallBoundsManager : MonoBehaviour
     readonly List<ARPlane> m_Walls = new List<ARPlane>();
     readonly List<ARPlane> m_Horizontals = new List<ARPlane>();
     readonly List<LogicalWall> m_LogicalWalls = new List<LogicalWall>();
+    // The patch that stands for each wall's surface (see GetMainPlane)
+    readonly Dictionary<TrackableId, ARPlane> m_MainPlanes = new Dictionary<TrackableId, ARPlane>();
+    readonly HashSet<TrackableId> m_MainPlaneIds = new HashSet<TrackableId>();
+    readonly Dictionary<TrackableId, float> m_Trust = new Dictionary<TrackableId, float>();
 
     float m_NextRefresh;
     bool m_Dirty = true;
@@ -183,6 +191,22 @@ public class WallBoundsManager : MonoBehaviour
         m_Bounds.Clear();
         m_LogicalWalls.Clear();
 
+        // Most trusted patch first, so each wall is built around it: the biggest patch, with a
+        // bonus for the one the device itself calls a wall and for the one already in use (so the
+        // wall's surface does not flip between two patches of similar size).
+        m_Trust.Clear();
+        for (int i = 0; i < m_Walls.Count; i++)
+        {
+            ARPlane wall = m_Walls[i];
+            float trust = wall.extents.x * wall.extents.y;
+            if ((wall.classifications & (PlaneClassifications.WallFace | PlaneClassifications.InvisibleWallFace)) != 0) trust *= 1.5f;
+            if (m_MainPlaneIds.Contains(wall.trackableId)) trust *= 1.5f;
+            m_Trust[wall.trackableId] = trust;
+        }
+        m_Walls.Sort(CompareTrust);
+        m_MainPlanes.Clear();
+        m_MainPlaneIds.Clear();
+
         // 1. Merge coplanar, nearby wall patches into single logical walls
         for (int i = 0; i < m_Walls.Count; i++)
         {
@@ -221,8 +245,8 @@ public class WallBoundsManager : MonoBehaviour
             RecenterBounds(ref m_LogicalWalls[g].bounds);
             rawMinU[g] = m_LogicalWalls[g].bounds.minU;
             rawMaxU[g] = m_LogicalWalls[g].bounds.maxU;
-            m_LogicalWalls[g].bounds.minU -= k_HorizontalOverestimate;
-            m_LogicalWalls[g].bounds.maxU += k_HorizontalOverestimate;
+            m_LogicalWalls[g].bounds.minU -= k_CornerGap;
+            m_LogicalWalls[g].bounds.maxU += k_CornerGap;
         }
 
         int cornerCount = 0;
@@ -253,13 +277,22 @@ public class WallBoundsManager : MonoBehaviour
 
             if (wb.HasAnyIntersection) boundedWalls++;
 
+            // The first member is the most trusted patch: it is the wall's surface. The others are
+            // laid flat onto it, so a patch mapped a few centimetres in front of the wall neither
+            // shows as a second wall nor catches pictures.
+            ARPlane main = group.members[0];
+            m_MainPlaneIds.Add(main.trackableId);
+            Vector3 mainPoint = main.transform.position;
+            Vector3 mainNormal = main.transform.up.normalized;
+
             for (int m = 0; m < group.members.Count; m++)
             {
                 ARPlane member = group.members[m];
                 m_Bounds[member.trackableId] = wb;
-                if (wb.HasAnyIntersection)
+                m_MainPlanes[member.trackableId] = main;
+                if (wb.HasAnyIntersection || member != main)
                 {
-                    ApplyMeshAndColliderClip(member, wb);
+                    ApplyMeshAndColliderClip(member, wb, member != main, mainPoint, mainNormal);
                 }
             }
         }
@@ -267,6 +300,22 @@ public class WallBoundsManager : MonoBehaviour
         CornerIntersectionCount = cornerCount / 2;
         BoundedWallCount = boundedWalls;
         m_Dirty = false;
+    }
+
+    int CompareTrust(ARPlane a, ARPlane b)
+    {
+        return m_Trust[b.trackableId].CompareTo(m_Trust[a.trackableId]);
+    }
+
+    /// <summary>
+    /// The device sometimes maps one wall as several patches, next to or slightly in front of each
+    /// other. Returns the patch that stands for the wall's surface (the given one if it is alone).
+    /// </summary>
+    public ARPlane GetMainPlane(ARPlane plane)
+    {
+        if (plane != null && m_MainPlanes.TryGetValue(plane.trackableId, out ARPlane main) && main != null && WallDetection.IsWall(main))
+            return main;
+        return plane;
     }
 
     static bool CanMergeInto(WallBounds existing, WallBounds candidate)
@@ -539,7 +588,7 @@ public class WallBoundsManager : MonoBehaviour
         }
     }
 
-    static void ApplyMeshAndColliderClip(ARPlane wall, WallBounds wb)
+    static void ApplyMeshAndColliderClip(ARPlane wall, WallBounds wb, bool flatten, Vector3 surfacePoint, Vector3 surfaceNormal)
     {
         MeshFilter mf = wall.GetComponent<MeshFilter>();
         if (mf == null || mf.sharedMesh == null) return;
@@ -561,10 +610,12 @@ public class WallBoundsManager : MonoBehaviour
             float cu = Mathf.Clamp(u, wb.minU, wb.maxU);
             float cv = Mathf.Clamp(v, wb.minV, wb.maxV);
 
-            if (Mathf.Abs(cu - u) > 0.002f || Mathf.Abs(cv - v) > 0.002f)
+            Vector3 clampedWorld = wb.origin + wb.uAxis * cu + wb.vAxis * cv + wb.normal * dn;
+            float off = flatten ? Vector3.Dot(clampedWorld - surfacePoint, surfaceNormal) : 0f;
+
+            if (Mathf.Abs(cu - u) > 0.002f || Mathf.Abs(cv - v) > 0.002f || Mathf.Abs(off) > 0.002f)
             {
-                Vector3 clampedWorld = wb.origin + wb.uAxis * cu + wb.vAxis * cv + wb.normal * dn;
-                verts[i] = wall.transform.InverseTransformPoint(clampedWorld);
+                verts[i] = wall.transform.InverseTransformPoint(clampedWorld - surfaceNormal * off);
                 changed = true;
             }
         }
@@ -602,9 +653,9 @@ public class WallBoundsManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Clamps a world point on a wall plane so an artwork of size (halfWidth, halfHeight)
-    /// stays inside confirmed wall boundaries (intersected corners, floor, ceiling).
-    /// Unclipped open edges do not snap back so dragging across partial wall patches stays smooth.
+    /// Clamps a world point on a wall plane so an artwork of size (halfWidth, halfHeight) stays
+    /// inside the wall on every side: at corners, floor and ceiling, and equally at an edge where
+    /// the scanned part of the wall simply ends. Nothing is known about the wall past that edge.
     /// </summary>
     public Vector3 ClampPointToWall(ARPlane plane, Vector3 worldPoint, float halfWidth, float halfHeight, out bool wasClamped)
     {
@@ -619,13 +670,8 @@ public class WallBoundsManager : MonoBehaviour
         float padU = Mathf.Min(halfWidth, wb.Width * 0.45f);
         float padV = Mathf.Min(halfHeight, wb.Height * 0.45f);
 
-        float clampedU = u;
-        if (wb.clippedLeft) clampedU = Mathf.Max(clampedU, wb.minU + padU);
-        if (wb.clippedRight) clampedU = Mathf.Min(clampedU, wb.maxU - padU);
-
-        float clampedV = v;
-        if (wb.clippedBottom) clampedV = Mathf.Max(clampedV, wb.minV + padV);
-        if (wb.clippedTop) clampedV = Mathf.Min(clampedV, wb.maxV - padV);
+        float clampedU = Mathf.Clamp(u, wb.minU + padU, wb.maxU - padU);
+        float clampedV = Mathf.Clamp(v, wb.minV + padV, wb.maxV - padV);
 
         if (Mathf.Abs(clampedU - u) > 0.002f || Mathf.Abs(clampedV - v) > 0.002f)
         {
@@ -655,7 +701,9 @@ public class WallBoundsManager : MonoBehaviour
         int bottomCm = Mathf.RoundToInt(distBottom * 100f);
         int nearestSideCm = Mathf.RoundToInt(Mathf.Min(distLeft, distRight) * 100f);
         string bottomLabel = wb.clippedBottom ? "Floor" : "Bottom";
-        string sideLabel = distLeft <= distRight ? "Left edge" : "Right edge";
+        // u runs along Cross(up, normal): for someone facing the wall that is towards their left,
+        // so the low-u edge is the one on their right.
+        string sideLabel = distLeft <= distRight ? "Right edge" : "Left edge";
 
         return $"{bottomLabel}: {bottomCm} cm  ·  {sideLabel}: {nearestSideCm} cm";
     }

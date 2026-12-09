@@ -425,6 +425,7 @@ public class WallLayoutManager : MonoBehaviour
                 if (prefab == null) continue;
 
                 GameObject clone = Instantiate(prefab, targetPos, Quaternion.identity);
+                ArtworkSource.Tag(clone, prefab);
                 clone.SetActive(true);
                 ArtworkSizeManager.SetArtworkScale(clone, baseScale * slot.scaleMultiplier);
 
@@ -669,6 +670,9 @@ public class WallLayoutManager : MonoBehaviour
 
     /// <summary>
     /// Prevents a placed or dragged poster from overlapping any other poster on the same wall.
+    /// The result is always inside the wall's confirmed edges: when the spot the user points at
+    /// is taken (or would be once pulled back inside the wall), the poster goes to the nearest
+    /// free spot right next to the poster that is in the way.
     /// </summary>
     public Vector3 ResolveOverlapForMovedPoster(ARInteractable moved, ARPlane plane, Vector3 candidatePos, float halfW, float halfH)
     {
@@ -676,67 +680,81 @@ public class WallLayoutManager : MonoBehaviour
         if (!WallBoundsManager.Instance.TryGetBounds(plane, out WallBounds wb)) return candidatePos;
 
         const float minGap = 0.02f;
-        Vector3 d = candidatePos - wb.origin;
+
+        // Inside the wall first: clamping afterwards could push the poster back onto another one
+        Vector3 start = WallBoundsManager.Instance.ClampPointToWall(plane, candidatePos, halfW, halfH, out _);
+        Vector3 d = start - wb.origin;
         float u = Vector3.Dot(d, wb.uAxis);
         float v = Vector3.Dot(d, wb.vAxis);
         float dn = Vector3.Dot(d, wb.normal);
 
+        // Everything else hanging on this wall: centre (u, v) and the space each needs around it
+        var others = new List<Vector4>();
+        bool movedIsOnThisWall = false;
         ARInteractable[] all = FindObjectsByType<ARInteractable>(FindObjectsSortMode.None);
-        for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < all.Length; i++)
         {
-            bool pushed = false;
-            for (int i = 0; i < all.Length; i++)
+            ARInteractable other = all[i];
+            if (other == null || !other.gameObject.activeInHierarchy) continue;
+            if (other.currentNormalDirectionInWorld.sqrMagnitude < 1e-6f) continue; // not on a wall (e.g. a preview being set up)
+            if (Vector3.Angle(other.currentNormalDirectionInWorld, wb.normal) > 15f) continue;
+            if (Mathf.Abs(Vector3.Dot(other.currentAnchorPointInWorld - wb.origin, wb.normal)) > 0.18f) continue;
+            if (other == moved)
             {
-                ARInteractable other = all[i];
-                if (other == null || other == moved || !other.gameObject.activeInHierarchy) continue;
-                if (Vector3.Angle(other.currentNormalDirectionInWorld, wb.normal) > 15f) continue;
-                if (Mathf.Abs(Vector3.Dot(other.currentAnchorPointInWorld - wb.origin, wb.normal)) > 0.18f) continue;
-
-                Vector3 od = other.currentAnchorPointInWorld - wb.origin;
-                float ou = Vector3.Dot(od, wb.uAxis);
-                float ov = Vector3.Dot(od, wb.vAxis);
-                ArtworkFrame.GetOuterWorldHalfExtents(other.gameObject, wb.uAxis, wb.vAxis, out float oHalfW, out float oHalfH);
-
-                float reqU = halfW + oHalfW + minGap;
-                float reqV = halfH + oHalfH + minGap;
-                float penU = reqU - Mathf.Abs(u - ou);
-                float penV = reqV - Mathf.Abs(v - ov);
-
-                if (penU > 0.001f && penV > 0.001f)
-                {
-                    if (penU <= penV)
-                    {
-                        float dir = (u >= ou) ? 1f : -1f;
-                        float pushedU = u + dir * penU;
-                        // If pushing this side hits wall bounds, try opposite side
-                        if (pushedU - halfW < wb.minU || pushedU + halfW > wb.maxU)
-                        {
-                            float altU = ou - dir * reqU;
-                            if (altU - halfW >= wb.minU && altU + halfW <= wb.maxU)
-                                pushedU = altU;
-                        }
-                        u = pushedU;
-                    }
-                    else
-                    {
-                        float dir = (v >= ov) ? 1f : -1f;
-                        float pushedV = v + dir * penV;
-                        if (pushedV - halfH < wb.minV || pushedV + halfH > wb.maxV)
-                        {
-                            float altV = ov - dir * reqV;
-                            if (altV - halfH >= wb.minV && altV + halfH <= wb.maxV)
-                                pushedV = altV;
-                        }
-                        v = pushedV;
-                    }
-                    pushed = true;
-                }
+                movedIsOnThisWall = true;
+                continue;
             }
-            if (!pushed) break;
+            if (ScreenRayInteractor.Instance != null && other.gameObject == ScreenRayInteractor.Instance.previewInstance) continue;
+
+            Vector3 od = other.currentAnchorPointInWorld - wb.origin;
+            ArtworkFrame.GetOuterWorldHalfExtents(other.gameObject, wb.uAxis, wb.vAxis, out float oHalfW, out float oHalfH);
+            others.Add(new Vector4(Vector3.Dot(od, wb.uAxis), Vector3.Dot(od, wb.vAxis),
+                halfW + oHalfW + minGap, halfH + oHalfH + minGap));
         }
 
-        Vector3 result = wb.origin + wb.uAxis * u + wb.vAxis * v + wb.normal * dn;
-        return WallBoundsManager.Instance.ClampPointToWall(plane, result, halfW, halfH, out _);
+        if (!OverlapsAny(others, u, v)) return start;
+
+        // Free spots right beside each poster: slide out sideways or up/down, keeping the other coordinate
+        bool found = false;
+        float bestU = u, bestV = v, bestDistance = float.MaxValue;
+        for (int i = 0; i < others.Count; i++)
+        {
+            Vector4 o = others[i];
+            for (int side = 0; side < 4; side++)
+            {
+                float cu = side == 0 ? o.x - o.z : side == 1 ? o.x + o.z : u;
+                float cv = side == 2 ? o.y - o.w : side == 3 ? o.y + o.w : v;
+
+                Vector3 world = wb.origin + wb.uAxis * cu + wb.vAxis * cv + wb.normal * dn;
+                WallBoundsManager.Instance.ClampPointToWall(plane, world, halfW, halfH, out bool outsideWall);
+                if (outsideWall || OverlapsAny(others, cu, cv)) continue;
+
+                float distance = (cu - u) * (cu - u) + (cv - v) * (cv - v);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestU = cu;
+                    bestV = cv;
+                    found = true;
+                }
+            }
+        }
+
+        if (found) return wb.origin + wb.uAxis * bestU + wb.vAxis * bestV + wb.normal * dn;
+
+        // Nowhere free nearby: a poster being moved stays where it is; a new one goes where asked
+        return moved != null && movedIsOnThisWall ? moved.currentAnchorPointInWorld : start;
+    }
+
+    /// <summary>others: x, y = centre on the wall; z, w = centre distance needed to clear it (u, v).</summary>
+    static bool OverlapsAny(List<Vector4> others, float u, float v)
+    {
+        for (int i = 0; i < others.Count; i++)
+        {
+            Vector4 o = others[i];
+            if (o.z - Mathf.Abs(u - o.x) > 0.001f && o.w - Mathf.Abs(v - o.y) > 0.001f) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -947,6 +965,24 @@ public class WallLayoutManager : MonoBehaviour
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// After a poster was turned on the wall (orientation button or a two-finger twist): keeps it
+    /// inside the wall and clear of its neighbours, nudging them aside if needed. When the wall
+    /// has no room for the turned poster it is turned back and false is returned.
+    /// </summary>
+    public bool SettleAfterTurn(ARInteractable poster, Quaternion rotationBefore)
+    {
+        if (poster == null) return true;
+        Vector3 anchor = poster.currentAnchorPointInWorld;
+        if (ResolveResizeCollisions(poster, poster.transform.localScale.x, anchor)) return true;
+
+        // Undo the turn, about the point where the poster touches the wall
+        Quaternion back = rotationBefore * Quaternion.Inverse(poster.transform.rotation);
+        poster.transform.position = anchor + back * (poster.transform.position - anchor);
+        poster.transform.rotation = rotationBefore;
+        return false;
     }
 
     static void RevertResize(ARInteractable resized, float previousScaleX, Vector3 previousPos, Vector3 normal, GameObject planeObj)

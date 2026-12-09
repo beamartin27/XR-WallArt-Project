@@ -151,9 +151,9 @@ public class ArtworkSizeManager : MonoBehaviour
             return;
         }
 
+        // Raises OnPresetChanged itself, unless the wall has no room and the resize was undone
         ARInteractable selected = ScreenRayInteractor.Instance.currentSelectedObject;
         ApplyPresetToObject(selected.gameObject, preset);
-        OnPresetChanged?.Invoke(preset);
     }
 
     public void ApplyGeneralPreset(GeneralSizePreset preset)
@@ -164,9 +164,9 @@ public class ArtworkSizeManager : MonoBehaviour
             return;
         }
 
+        // Raises OnGeneralPresetChanged itself, unless the wall has no room and the resize was undone
         ARInteractable selected = ScreenRayInteractor.Instance.currentSelectedObject;
         ApplyGeneralPresetToObject(selected.gameObject, preset);
-        OnGeneralPresetChanged?.Invoke(preset);
     }
 
     public void ApplyPresetToObject(GameObject arObject, ArtworkSizePreset preset)
@@ -249,12 +249,28 @@ public class ArtworkSizeManager : MonoBehaviour
     /// </summary>
     public void SetOrientation(ArtworkOrientation orientation)
     {
-        defaultOrientation = orientation;
-        if (ScreenRayInteractor.Instance != null && ScreenRayInteractor.Instance.currentSelectedObject != null)
+        ARInteractable selected = ScreenRayInteractor.Instance != null ? ScreenRayInteractor.Instance.currentSelectedObject : null;
+        if (selected == null)
         {
-            SetOrientationForObject(ScreenRayInteractor.Instance.currentSelectedObject.gameObject, orientation);
+            defaultOrientation = orientation;
+            OnOrientationChanged?.Invoke(orientation);
+            return;
         }
-        OnOrientationChanged?.Invoke(orientation);
+
+        ArtworkProperties props = selected.GetComponent<ArtworkProperties>();
+        ArtworkOrientation before = props != null ? props.currentOrientation : defaultOrientation;
+        Quaternion rotationBefore = selected.transform.rotation;
+
+        SetOrientationForObject(selected.gameObject, orientation);
+
+        // Turned, the poster may stick out past the wall's edge or cover its neighbour
+        if (WallLayoutManager.Instance != null && !WallLayoutManager.Instance.SettleAfterTurn(selected, rotationBefore))
+        {
+            if (props != null) props.currentOrientation = before;
+            OnOrientationChanged?.Invoke(before);
+            return;
+        }
+        defaultOrientation = orientation;
     }
 
     /// <summary>
@@ -424,11 +440,22 @@ public class ArtworkSizeManager : MonoBehaviour
             yield return null;
         }
 
+        activeSnapCoroutine = null;
+
         if (arObject != null)
         {
             float scaleRatio = targetScale / startScale;
             SetArtworkScale(arObject, targetScale);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
+
+            // Snapping up can reach past the wall's edge or into a neighbour. If the wall has no
+            // room for it (the resize is undone), settle on the next size down instead.
+            if (WallLayoutManager.Instance != null && !WallLayoutManager.Instance.ResolveResizeCollisions(interactable, startScale, anchorPoint))
+            {
+                ArtworkSizePreset lower = GetLargestPresetUpTo(startScale);
+                if (lower != targetPreset) ApplyPresetToObject(arObject, lower);
+                yield break;
+            }
 
             ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
             if (props != null)
@@ -437,8 +464,22 @@ public class ArtworkSizeManager : MonoBehaviour
             }
             OnPresetChanged?.Invoke(targetPreset);
         }
+    }
 
-        activeSnapCoroutine = null;
+    ArtworkSizePreset GetLargestPresetUpTo(float scale)
+    {
+        ArtworkSizePreset best = ArtworkSizePreset.A5;
+        foreach (ArtworkSizePreset preset in Enum.GetValues(typeof(ArtworkSizePreset)))
+            if (GetScaleMultiplier(preset) <= scale + 0.001f) best = preset;
+        return best;
+    }
+
+    GeneralSizePreset GetLargestGeneralPresetUpTo(float scale)
+    {
+        GeneralSizePreset best = GeneralSizePreset.Small;
+        foreach (GeneralSizePreset preset in Enum.GetValues(typeof(GeneralSizePreset)))
+            if (GetScaleMultiplier(preset) <= scale + 0.001f) best = preset;
+        return best;
     }
 
     private IEnumerator SmoothScaleGeneralRoutine(ARInteractable interactable, float targetScale, GeneralSizePreset targetPreset, float duration)
@@ -469,11 +510,20 @@ public class ArtworkSizeManager : MonoBehaviour
             yield return null;
         }
 
+        activeSnapCoroutine = null;
+
         if (arObject != null)
         {
             float scaleRatio = targetScale / startScale;
             SetArtworkScale(arObject, targetScale);
             arObject.transform.position = anchorPoint + initialOffset * scaleRatio;
+
+            if (WallLayoutManager.Instance != null && !WallLayoutManager.Instance.ResolveResizeCollisions(interactable, startScale, anchorPoint))
+            {
+                GeneralSizePreset lower = GetLargestGeneralPresetUpTo(startScale);
+                if (lower != targetPreset) ApplyGeneralPresetToObject(arObject, lower);
+                yield break;
+            }
 
             ArtworkProperties props = arObject.GetComponent<ArtworkProperties>();
             if (props != null)
@@ -482,8 +532,6 @@ public class ArtworkSizeManager : MonoBehaviour
             }
             OnGeneralPresetChanged?.Invoke(targetPreset);
         }
-
-        activeSnapCoroutine = null;
     }
 
     public ArtworkSizePreset GetCurrentPreset()

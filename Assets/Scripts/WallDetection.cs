@@ -9,9 +9,12 @@ public enum WallHitSource
     None,
     /// <summary>Inside the boundary of a detected vertical plane.</summary>
     DetectedPlane,
-    /// <summary>On a detected vertical plane, but beyond the part ARKit/ARCore has mapped so far.</summary>
+    /// <summary>
+    /// Inside a scanned wall's edges but not on its mapped mesh: the short gap between the mapped
+    /// patch and a corner, or between two patches of the same wall.
+    /// </summary>
     ExtendedPlane,
-    /// <summary>On a surface the device estimated from depth (LiDAR) or feature points; no plane exists yet.</summary>
+    /// <summary>No longer produced: pictures only hang on scanned walls.</summary>
     EstimatedSurface
 }
 
@@ -29,28 +32,24 @@ public struct WallHit
 /// <summary>
 /// Finds the wall under a screen position.
 ///
-/// Plain plane detection only lets you place on the patch of wall the device has already mapped,
-/// and on blank walls that patch can take a long time to appear. This combines three sources so
-/// placement works sooner and on the whole wall:
+/// A wall is only as big as what has been scanned: a hit is accepted only inside the edges
+/// <see cref="WallBoundsManager"/> worked out for that wall (its mapped patch, cut or closed at
+/// corners, floor and ceiling). Nothing is guessed past those edges, so a picture can never hang
+/// in the air beside a wall or in a doorway. To use more of a wall, scan more of it.
 ///
-///  1. Detected vertical planes (inside their boundary) - the most stable.
-///  2. Estimated surfaces: an ARKit/ARCore raycast against the surface the device estimates under
-///     the finger. On LiDAR iPhones this uses the depth sensor, so it works immediately, even on a
-///     plain white wall. If the estimate lies on a wall we already detected, we snap to that wall.
-///  3. Detected vertical planes extended past their boundary: a wall is bigger than the patch that
-///     has been mapped, so once any part of it is known you can place anywhere on it.
+/// The device sometimes maps one wall as several patches, also slightly in front of each other.
+/// Those are one wall: every hit is moved onto that wall's main surface.
 /// </summary>
 public static class WallDetection
 {
     const float k_MaxRayDistance = 12f;
+    /// <summary>Slack at a wall's edges, for rounding only.</summary>
+    const float k_EdgeTolerance = 0.02f;
     /// <summary>
-    /// How far past a detected wall patch we still treat the surface as the same wall, at most.
-    /// A small patch is extended less (see <see cref="ExtensionLimit"/>): it may be a cupboard
-    /// front or a pillar rather than a wall, and a wall's patch keeps growing as it is scanned.
+    /// How far outside a wall's edges a picture that is already hanging may be and still be matched
+    /// to that wall (the wall's edges move while the room is being scanned). Not used for placing.
     /// </summary>
-    const float k_MaxExtension = 2.5f;
-    /// <summary>Doors, windows and furniture are small: barely extend them.</summary>
-    const float k_MaxExtensionNonWall = 0.3f;
+    const float k_MaxReattachDistance = 2.5f;
     /// <summary>A wall's normal is horizontal; allow this much |y| for noise.</summary>
     const float k_MaxNormalY = 0.3f;
     /// <summary>Minimum cosine between the view ray and the wall normal (rejects grazing angles).</summary>
@@ -66,20 +65,6 @@ public static class WallDetection
         PlaneClassifications.WallFace | PlaneClassifications.InvisibleWallFace;
     const float k_MinUnclassifiedWallHeight = 1.15f;
     const float k_MinUnclassifiedWallArea = 0.65f;
-
-    /// <summary>Largest dimension of the plane's mapped rectangle, in meters.</summary>
-    static float LargestSide(ARPlane plane)
-    {
-        Vector2 half = plane.extents;
-        return 2f * Mathf.Max(half.x, half.y);
-    }
-
-    /// <summary>How far past its mapped patch this plane may be extended.</summary>
-    static float ExtensionLimit(ARPlane plane)
-    {
-        if ((plane.classifications & k_NotAWall) != 0) return k_MaxExtensionNonWall;
-        return Mathf.Min(k_MaxExtension, 0.5f + 1.5f * LargestSide(plane));
-    }
 
     static ARRaycastManager s_RaycastManager;
     static ARPlaneManager s_PlaneManager;
@@ -175,20 +160,20 @@ public static class WallDetection
 
         Ray ray = camera.ScreenPointToRay(screenPosition);
 
-        // 1. Inside a detected wall
+        // 1. On the mapped mesh of a scanned wall
         WallHit hit = RaycastDetectedPlanes(ray);
 
-        // 2. Estimated surface under the finger
+        // 2. Off the mesh but inside a scanned wall's edges. The depth the device senses under the
+        //    finger says which wall that is; a sensed surface that is not a scanned wall is ignored.
         if (!hit.valid && UseEstimatedSurfaces)
         {
             WallHit estimated = RaycastEstimatedSurface(screenPosition, ray);
             if (estimated.valid)
             {
-                // Prefer the (more stable) detected wall when the estimate lies on one
-                ARPlane wall = FindCoplanarWall(estimated.point, estimated.normal);
+                ARPlane wall = FindCoplanarWall(estimated.point, estimated.normal, k_CoplanarDistance, k_EdgeTolerance);
                 if (wall != null)
                 {
-                    Vector3 n = wall.transform.up;
+                    Vector3 n = wall.transform.up.normalized;
                     float d = Vector3.Dot(estimated.point - wall.transform.position, n);
                     hit = new WallHit
                     {
@@ -199,15 +184,11 @@ public static class WallDetection
                         source = WallHitSource.ExtendedPlane
                     };
                 }
-                else
-                {
-                    hit = estimated;
-                }
             }
         }
 
-        // 3. A detected wall, extended past the mapped patch
-        if (!hit.valid) hit = RaycastExtendedPlanes(ray);
+        // 3. The same, from geometry alone
+        if (!hit.valid) hit = RaycastWithinWallEdges(ray);
 
         if (hit.valid) LastSource = hit.source;
         return hit;
@@ -232,13 +213,34 @@ public static class WallDetection
             bestDistance = h.distance;
         }
         if (best == null) return default;
+        return OnMainSurface(best, ray, bestPoint, WallHitSource.DetectedPlane);
+    }
+
+    /// <summary>
+    /// A wall mapped as several patches is still one wall: returns the hit on that wall's main
+    /// surface, whichever of its patches the ray met first.
+    /// </summary>
+    static WallHit OnMainSurface(ARPlane plane, Ray ray, Vector3 point, WallHitSource source)
+    {
+        ARPlane surface = WallBoundsManager.Instance != null ? WallBoundsManager.Instance.GetMainPlane(plane) : plane;
+        Vector3 normal = surface.transform.up.normalized;
+        if (surface != plane)
+        {
+            float denominator = Vector3.Dot(normal, ray.direction);
+            float t = Mathf.Abs(denominator) > 1e-4f
+                ? Vector3.Dot(surface.transform.position - ray.origin, normal) / denominator
+                : -1f;
+            point = t > 0f
+                ? ray.GetPoint(t)
+                : point - normal * Vector3.Dot(point - surface.transform.position, normal);
+        }
         return new WallHit
         {
             valid = true,
-            point = bestPoint,
-            normal = best.transform.up.normalized,
-            plane = best.gameObject,
-            source = WallHitSource.DetectedPlane
+            point = point,
+            normal = normal,
+            plane = surface.gameObject,
+            source = source
         };
     }
 
@@ -293,13 +295,13 @@ public static class WallDetection
         return default;
     }
 
-    static WallHit RaycastExtendedPlanes(Ray ray)
+    static WallHit RaycastWithinWallEdges(Ray ray)
     {
         if (s_PlaneManager == null) return default;
 
         ARPlane best = null;
         Vector3 bestPoint = default;
-        float bestScore = Mathf.Infinity;
+        float bestDistance = Mathf.Infinity;
 
         foreach (ARPlane plane in s_PlaneManager.trackables)
         {
@@ -310,47 +312,19 @@ public static class WallDetection
             if (denominator > -k_MinFacing) continue; // behind the wall, or looking along it
 
             float t = Vector3.Dot(plane.transform.position - ray.origin, n) / denominator;
-            if (t < 0.1f || t > k_MaxRayDistance) continue;
+            if (t < 0.1f || t > k_MaxRayDistance || t >= bestDistance) continue;
 
+            // Never past the wall's edges: nothing says the wall goes on there
             Vector3 point = ray.GetPoint(t);
-            float outside = DistanceOutsideBounds(plane, point);
-            if (outside > ExtensionLimit(plane)) continue;
-            if (WallBoundsManager.Instance != null && WallBoundsManager.Instance.TryGetBounds(plane, out WallBounds wb))
-            {
-                Vector3 delta = point - wb.origin;
-                float u = Vector3.Dot(delta, wb.uAxis);
-                float v = Vector3.Dot(delta, wb.vAxis);
-                // Never extend past a confirmed plane intersection (corner, floor, or ceiling),
-                // and do not overestimate vertically toward floor/roof.
-                if ((wb.clippedLeft && u < wb.minU - 0.01f) ||
-                    (wb.clippedRight && u > wb.maxU + 0.01f) ||
-                    v < wb.minV - 0.01f ||
-                    v > wb.maxV + 0.01f)
-                    continue;
-            }
+            if (DistanceOutsideBounds(plane, point) > k_EdgeTolerance) continue;
 
-            // Without depth we cannot know which candidate is really under the finger. Prefer the
-            // one that needs the least stretching relative to its size (big planes are walls, small
-            // ones are often furniture), then the one the device itself calls a wall, then the nearer.
-            float score = outside / (0.5f + LargestSide(plane)) + 0.1f * t;
-            if ((plane.classifications & k_DefinitelyAWall) != 0) score *= 0.5f;
-            if (score < bestScore)
-            {
-                bestScore = score;
-                best = plane;
-                bestPoint = point;
-            }
+            best = plane;
+            bestPoint = point;
+            bestDistance = t;
         }
 
         if (best == null) return default;
-        return new WallHit
-        {
-            valid = true,
-            point = bestPoint,
-            normal = best.transform.up.normalized,
-            plane = best.gameObject,
-            source = WallHitSource.ExtendedPlane
-        };
+        return OnMainSurface(best, ray, bestPoint, WallHitSource.ExtendedPlane);
     }
 
     /// <summary>Distance (meters, along the wall) from a point to the plane's mapped rectangle. 0 if inside.</summary>
@@ -376,8 +350,11 @@ public static class WallDetection
 
     /// <summary>
     /// Finds a detected wall that the given point lies on (same surface, same facing), or null.
+    /// The result is the wall's main surface when the wall was mapped as several patches.
     /// </summary>
-    public static ARPlane FindCoplanarWall(Vector3 point, Vector3 normal, float maxDistance = k_CoplanarDistance)
+    /// <param name="maxOutside">How far outside the wall's edges the point may be, along the wall.</param>
+    public static ARPlane FindCoplanarWall(Vector3 point, Vector3 normal, float maxDistance = k_CoplanarDistance,
+        float maxOutside = k_MaxReattachDistance)
     {
         FindManagers();
         if (s_PlaneManager == null) return null;
@@ -392,7 +369,7 @@ public static class WallDetection
             float distance = Mathf.Abs(Vector3.Dot(point - plane.transform.position, n));
             if (distance > maxDistance) continue;
             float outside = DistanceOutsideBounds(plane, point);
-            if (outside > k_MaxExtension) continue; // generous: here real depth already says a surface exists
+            if (outside > maxOutside) continue;
             float score = distance + 0.05f * outside;
             if (score < bestScore)
             {
@@ -400,6 +377,7 @@ public static class WallDetection
                 best = plane;
             }
         }
+        if (best != null && WallBoundsManager.Instance != null) best = WallBoundsManager.Instance.GetMainPlane(best);
         return best;
     }
 }
