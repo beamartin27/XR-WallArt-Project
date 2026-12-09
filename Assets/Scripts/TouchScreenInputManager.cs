@@ -39,6 +39,29 @@ public class TouchScreenInputManager : Singleton<TouchScreenInputManager>
     private float lastMouseWheelTime = 0f;
 #endif
 
+    // The picture being turned, and how it was before the turn started
+    private ARInteractable turnTarget;
+    private Quaternion turnStartRotation;
+
+    private void BeginTurn(ARInteractable target)
+    {
+        if (target == null || turnTarget == target) return;
+        turnTarget = target;
+        turnStartRotation = target.transform.rotation;
+    }
+
+    /// <summary>
+    /// The turn is finished: keep the picture inside the wall and clear of its neighbours
+    /// (it is turned back if the wall has no room for it).
+    /// </summary>
+    private void EndTurn()
+    {
+        ARInteractable target = turnTarget;
+        turnTarget = null;
+        if (target == null || WallLayoutManager.Instance == null) return;
+        WallLayoutManager.Instance.SettleAfterTurn(target, turnStartRotation);
+    }
+
     void OnEnable()
     {
 #if UNITY_EDITOR
@@ -77,10 +100,15 @@ public class TouchScreenInputManager : Singleton<TouchScreenInputManager>
 
         if (ScreenRayInteractor.Instance.currentSelectedObject != null) {
             if (keyboard.rightArrowKey.isPressed) {
+                BeginTurn(ScreenRayInteractor.Instance.currentSelectedObject);
                 AssignmentScript.Instance.ObjectRotation(ScreenRayInteractor.Instance.currentSelectedObject.gameObject, 1f);
             }
             if (keyboard.leftArrowKey.isPressed) {
+                BeginTurn(ScreenRayInteractor.Instance.currentSelectedObject);
                 AssignmentScript.Instance.ObjectRotation(ScreenRayInteractor.Instance.currentSelectedObject.gameObject, -1f);
+            }
+            if (turnTarget != null && touchCount < 2 && !keyboard.rightArrowKey.isPressed && !keyboard.leftArrowKey.isPressed) {
+                EndTurn();
             }
             if (keyboard.upArrowKey.isPressed) {
                 if (ArtworkSizeManager.Instance != null) {
@@ -126,6 +154,11 @@ public class TouchScreenInputManager : Singleton<TouchScreenInputManager>
             if (touchCount > 1) {
                 HandleMultiTouchGesture();
             }
+        }
+
+        // A two-finger twist ended (settle before the size snap starts from the final position)
+        if (isDoingRotate && touchCount < 2) {
+            EndTurn();
         }
 
         // Snap to nearest A-size preset (A4, A3, A2) when two-finger pinch ends in Editor
@@ -201,6 +234,12 @@ public class TouchScreenInputManager : Singleton<TouchScreenInputManager>
             isDoingDrag = false;
         }
 
+        // A two-finger twist ended (settle before the size snap starts from the final position)
+        if (isDoingRotate && touchCount < 2)
+        {
+            EndTurn();
+        }
+
         // Snap to nearest A-size preset (A4, A3, A2) when two-finger pinch ends
         if (isPinchScaling && touchCount < 2)
         {
@@ -269,6 +308,7 @@ public class TouchScreenInputManager : Singleton<TouchScreenInputManager>
             float angleDelta = Vector2.SignedAngle(prevDirection, currentDirection);
             if (!float.IsNaN(angleDelta) && !float.IsInfinity(angleDelta) && Mathf.Abs(angleDelta) > 0.05f && Mathf.Abs(angleDelta) < 90f)
             {
+                BeginTurn(ScreenRayInteractor.Instance.currentSelectedObject);
                 AssignmentScript.Instance.ObjectRotation(ScreenRayInteractor.Instance.currentSelectedObject.gameObject, angleDelta);
                 isDoingRotate = true;
             }

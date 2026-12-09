@@ -840,30 +840,35 @@ public class WallArtUIController : MonoBehaviour
 
     public void OnSizePresetClicked(ArtworkSizePreset preset)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.ApplyPreset(preset);
-        }
-        Haptics.Light();
-        UpdateSizeButtonsHighlight(preset);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.ApplyPreset(preset);
+
+        // The resize is undone when the wall has no room for it: show the size the picture really has
+        ArtworkSizePreset actual = ArtworkSizeManager.Instance.GetCurrentPreset();
+        if (actual == preset) Haptics.Light();
+        UpdateSizeButtonsHighlight(actual);
     }
 
     public void OnGeneralSizePresetClicked(GeneralSizePreset preset)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.ApplyGeneralPreset(preset);
-        }
-        UpdateGeneralSizeButtonsHighlight(preset);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.ApplyGeneralPreset(preset);
+
+        GeneralSizePreset actual = ArtworkSizeManager.Instance.GetCurrentGeneralPreset();
+        if (actual == preset) Haptics.Light();
+        UpdateGeneralSizeButtonsHighlight(actual);
     }
 
     public void OnOrientationPresetClicked(ArtworkOrientation orientation)
     {
-        if (ArtworkSizeManager.Instance != null)
-        {
-            ArtworkSizeManager.Instance.SetOrientation(orientation);
-        }
-        UpdateOrientationButtonsHighlight(orientation);
+        if (ArtworkSizeManager.Instance == null) return;
+        ArtworkSizeManager.Instance.SetOrientation(orientation);
+
+        // Turning is undone when the wall has no room for it
+        ArtworkOrientation actual = ArtworkSizeManager.Instance.GetCurrentOrientation();
+        if (actual == orientation) Haptics.Light();
+        UpdateOrientationButtonsHighlight(actual);
+        UpdateSizeLabels();
     }
 
     /// <summary>

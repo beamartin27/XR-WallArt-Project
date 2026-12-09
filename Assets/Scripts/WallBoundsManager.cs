@@ -655,7 +655,9 @@ public class WallBoundsManager : MonoBehaviour
         int bottomCm = Mathf.RoundToInt(distBottom * 100f);
         int nearestSideCm = Mathf.RoundToInt(Mathf.Min(distLeft, distRight) * 100f);
         string bottomLabel = wb.clippedBottom ? "Floor" : "Bottom";
-        string sideLabel = distLeft <= distRight ? "Left edge" : "Right edge";
+        // u runs along Cross(up, normal): for someone facing the wall that is towards their left,
+        // so the low-u edge is the one on their right.
+        string sideLabel = distLeft <= distRight ? "Right edge" : "Left edge";
 
         return $"{bottomLabel}: {bottomCm} cm  ·  {sideLabel}: {nearestSideCm} cm";
     }
