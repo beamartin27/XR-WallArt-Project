@@ -92,6 +92,10 @@ public class WallAttachment : MonoBehaviour
                 m_Interactable.currentNormalDirectionInWorld);
         }
 
+        // One wall mapped as several patches: stay on the wall's main surface
+        if (plane != null && WallBoundsManager.Instance != null)
+            plane = WallBoundsManager.Instance.GetMainPlane(plane);
+
         if (plane != null && m_Interactable.currentARPlane != plane.gameObject)
             m_Interactable.currentARPlane = plane.gameObject;
 
